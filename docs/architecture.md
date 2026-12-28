@@ -108,9 +108,10 @@ const messageQueue = new MessageQueue();           // pub/sub broadcast bus
 
 if (typeof chrome.offscreen?.createDocument === "function") {
   // Chrome: a real offscreen document
+  const offscreenReady = setupOffscreenDocument();
+  const offscreen = new ServiceWorkerMessageSend(offscreenReady);
   const server = new Server("serviceWorker", [message, swMessage]);
-  new ServiceWorkerManager(server, messageQueue, new ServiceWorkerMessageSend()).initManager();
-  void setupOffscreenDocument();
+  new ServiceWorkerManager(server, messageQueue, offscreen).initManager();
 } else {
   // Firefox MV3: the event page IS the DOM environment, so offscreen → SW stays in-process
   const offscreenToSw = new InProcessMessage();
@@ -127,8 +128,9 @@ ScriptCat needs DOM for things like `DOMParser`, Blobs, and clipboard. Chrome so
 **Offscreen API** (a hidden document). Firefox MV3 has no offscreen API, so its background **event page**
 already has DOM and plays the offscreen role directly.
 
-- **Chrome:** SW → Offscreen uses [`ServiceWorkerMessageSend`](../packages/message/window_message.ts) (it
-  finds the offscreen client via `clients.matchAll()` and `postMessage`s it); Offscreen → SW uses
+- **Chrome:** SW → Offscreen uses [`ServiceWorkerMessageSend`](../packages/message/window_message.ts).
+  The worker registers listeners synchronously, but outgoing requests and connections wait for document
+  setup before finding the offscreen client via `clients.matchAll()` and calling `postMessage`. Offscreen → SW uses
   `ServiceWorkerClientMessage`, also over `postMessage`, which supports structured clone (Blobs).
 - **Firefox:** [`EventPageOffscreenManager`](../src/app/service/offscreen/event_page_manager.ts) substitutes
   for the offscreen document; its sandbox iframe is a `sandbox` manifest page, which Firefox 154+ loads as a

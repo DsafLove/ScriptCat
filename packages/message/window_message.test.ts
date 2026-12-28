@@ -10,6 +10,7 @@ import type { MessageConnect } from "./types";
 
 // 模拟 SW 的 postMessage
 let swPostMessageMock: ReturnType<typeof vi.fn>;
+let matchAll: ReturnType<typeof vi.fn>;
 // 捕获 self.addEventListener("message") 注册的 handler
 let swMessageHandler: ((e: any) => void) | null;
 // 捕获 navigator.serviceWorker.addEventListener("message") 注册的 handler
@@ -25,9 +26,8 @@ beforeEach(() => {
     if (event === "message") swMessageHandler = handler;
   }) as any);
 
-  (self as any).clients = {
-    matchAll: vi.fn().mockResolvedValue([]),
-  };
+  matchAll = vi.fn().mockResolvedValue([]);
+  Object.assign(self, { clients: { matchAll } });
 
   Object.defineProperty(navigator, "serviceWorker", {
     value: {
@@ -47,6 +47,44 @@ afterEach(() => {
 });
 
 describe("ServiceWorkerMessageSend", () => {
+  it("冷启动期间的请求和连接等到 offscreen 文档创建完成后才投递", async () => {
+    let finishSetup!: () => void;
+    const ready = new Promise<void>((resolve) => (finishSetup = resolve));
+    const sender = new ServiceWorkerMessageSend(ready);
+    const postMessage = vi.fn((body: WindowMessageBody) => {
+      if (body.type === "sendMessage") {
+        sender.messageHandle({ messageId: body.messageId, type: "respMessage", data: "connected" });
+      }
+    });
+
+    const response = sender.sendMessage({ action: "offscreen/vscodeConnect/connect" });
+    const stream = sender.connect({ action: "offscreen/stream" });
+    matchAll.mockResolvedValue([{ url: chrome.runtime.getURL("src/offscreen.html"), postMessage }]);
+    finishSetup();
+
+    const [result, connection] = await Promise.all([response, stream]);
+    expect(result).toBe("connected");
+    expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "connect" }));
+    connection.disconnect();
+  });
+
+  it("创建 offscreen 文档失败时向发送方返回原始错误", async () => {
+    const error = new Error("createDocument failed");
+    const sender = new ServiceWorkerMessageSend(Promise.reject(error));
+    await expect(sender.sendMessage({ action: "offscreen/test" })).rejects.toBe(error);
+  });
+
+  it("找不到 offscreen 时拒绝请求，后续连接可重新发现文档", async () => {
+    const sender = new ServiceWorkerMessageSend(Promise.resolve());
+    await expect(sender.sendMessage({ action: "offscreen/test" })).rejects.toThrow("Offscreen document client");
+
+    const postMessage = vi.fn();
+    matchAll.mockResolvedValue([{ url: chrome.runtime.getURL("src/offscreen.html"), postMessage }]);
+    const connection = await sender.connect({ action: "offscreen/stream" });
+    expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "connect" }));
+    connection.disconnect();
+  });
+
   describe("messageHandle 处理来自 Offscreen 的请求", () => {
     it("处理 sendMessage 类型，调用 onMessage 回调并发送响应", () => {
       const swSend = new ServiceWorkerMessageSend();

@@ -120,7 +120,9 @@ export default class ServiceWorkerManager {
       await this.offscreenSend.init();
       this.mq.emit("preparationOffscreen", data);
     });
-    this.offscreenSend.init();
+    void Promise.resolve(this.offscreenSend.init()).catch((error) =>
+      this.serviceLogger.error("initialize offscreen transport failed", RuntimeLogger.E(error))
+    );
 
     const faviconDAO = new FaviconDAO();
 
