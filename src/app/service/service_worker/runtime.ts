@@ -19,6 +19,7 @@ import {
   scriptURLPatternResults,
   type RegisteredUserScriptWithJsCode,
 } from "./utils";
+import { prepareScriptSourceCode } from "./script_transpiler";
 import {
   checkUserScriptsAvailable,
   getMetadataStr,
@@ -62,7 +63,7 @@ import {
 } from "@App/pkg/utils/url_matcher";
 import { parseUserConfig } from "@App/pkg/utils/yaml";
 import { parseResourceDeclaration } from "@App/pkg/utils/resource";
-import type { CompiledResource, Resource, ResourceType } from "@App/app/repo/resource";
+import type { CompiledResource, Resource, RuntimeResourceType } from "@App/app/repo/resource";
 import { CompiledResourceDAO, CompiledResourceNamespace } from "@App/app/repo/resource";
 import { setOnTabURLChanged } from "./url_monitor";
 import { scriptToMenu, type TPopupPageLoadInfo, type TPopupPageRestoreInfo } from "./popup_scriptmenu";
@@ -87,12 +88,12 @@ type TCodeCache = {
 };
 
 type TRuntimeResource = { base64?: string } & Omit<Resource, "base64">;
-type TRuntimeResourceByType = Record<ResourceType, Record<string, TRuntimeResource>>;
+type TRuntimeResourceByType = Record<RuntimeResourceType, Record<string, TRuntimeResource>>;
 
 type TLocalResourceCache = {
   resourceKey: string;
   url: string;
-  type: ResourceType;
+  type: RuntimeResourceType;
   sha512: string | undefined;
 };
 
@@ -877,7 +878,11 @@ export class RuntimeService {
 
     let jsCode = "";
     if (withCode) {
-      const code = compileInjectionCode(scriptRes, scriptRes.code, scriptMatchInfo.scriptUrlPatterns);
+      const code = compileInjectionCode(
+        scriptRes,
+        prepareScriptSourceCode(scriptRes.name, scriptRes.uuid, scriptRes.code),
+        scriptMatchInfo.scriptUrlPatterns
+      );
       registerScript.js![0].code = jsCode = code;
     }
 
@@ -923,14 +928,22 @@ export class RuntimeService {
     if (isScriptletUnwrap(metadata)) {
       const scriptRes = await this.script.buildScriptRunResource(script);
       if (!scriptRes) return "";
-      return compileScriptletCode(scriptRes, scriptRes.code, result.scriptUrlPatterns);
+      return compileScriptletCode(
+        scriptRes,
+        prepareScriptSourceCode(scriptRes.name, scriptRes.uuid, scriptRes.code),
+        result.scriptUrlPatterns
+      );
     }
 
     // 如果是预加载脚本，需要另外的处理方式
     if (isEarlyStartScript(metadata)) {
       const scriptRes = await this.script.buildScriptRunResource(script);
       if (!scriptRes) return "";
-      return compileInjectionCode(scriptRes, scriptRes.code, result.scriptUrlPatterns);
+      return compileInjectionCode(
+        scriptRes,
+        prepareScriptSourceCode(scriptRes.name, scriptRes.uuid, scriptRes.code),
+        result.scriptUrlPatterns
+      );
     }
 
     const originalCode = await this.script.scriptCodeDAO.get(result.uuid);
@@ -946,7 +959,7 @@ export class RuntimeService {
       result.flag,
       compileScriptCodeByResource({
         name: result.name,
-        code: originalCode?.code || "",
+        code: prepareScriptSourceCode(script.name, script.uuid, originalCode?.code || ""),
         require,
         isContextMenu: isContextMenuScript(metadata),
       })
@@ -1649,7 +1662,11 @@ export class RuntimeService {
         const scriptRes = scriptsWithUpdatedResources.get(targetUUID);
         const scriptDAOCode = scriptCodes[targetUUID];
         if (scriptRes && scriptDAOCode) {
-          const scriptInjectCode = compileInjectionCode(scriptRes, scriptDAOCode, scriptRes.scriptUrlPatterns);
+          const scriptInjectCode = compileInjectionCode(
+            scriptRes,
+            prepareScriptSourceCode(scriptRes.name, scriptRes.uuid, scriptDAOCode),
+            scriptRes.scriptUrlPatterns
+          );
           scriptRegisterInfo.js = [
             {
               code: scriptInjectCode,

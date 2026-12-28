@@ -1,5 +1,16 @@
-import { matchScriptInstallUrl, scriptInstallUrlRules } from "@App/pkg/utils/script_install_url";
-import { INSTALL_REDIRECT_RULE_ID_MIN, INTERNAL_DNR_PRIORITY, buildInstallGuardRules } from "./dnr_rule_ids";
+import {
+  matchScriptInstallUrl,
+  scriptInstallUrlRules,
+  SCRIPT_INSTALL_FILE_EXTENSION_REGEX,
+} from "@App/pkg/utils/script_install_url";
+import {
+  INSTALL_GUARD_RULE_ID_MAX,
+  INSTALL_GUARD_RULE_ID_MIN,
+  INSTALL_REDIRECT_RULE_ID_MAX,
+  INSTALL_REDIRECT_RULE_ID_MIN,
+  INTERNAL_DNR_PRIORITY,
+  buildInstallGuardRules,
+} from "./dnr_rule_ids";
 
 // 超过这个时间还没提交的记录视为这次导航已经结束
 const PENDING_TTL_MS = 60_000;
@@ -14,6 +25,13 @@ const SCRIPT_CONTENT_TYPES = [
   "application/octet-stream*",
   "application/force-download*",
   "text/markdown*",
+];
+const TYPESCRIPT_CONTENT_TYPES = [
+  "text/vnd.trolltech.linguist*",
+  "video/mp2t*",
+  "text/typescript*",
+  "application/typescript*",
+  "application/x-typescript*",
 ];
 
 type PendingInstall = {
@@ -63,8 +81,19 @@ export function listenScriptInstallNavigation(
   );
   // 守卫要留在请求阶段，才能在用户的 block 短路请求之前放行，所以按不带响应头条件的原条件生成
   const guardRules = buildInstallGuardRules(conditions);
-  const redirectRules = conditions.map(
-    (condition, idx): chrome.declarativeNetRequest.Rule => ({
+  const redirectInputs = [
+    ...conditions.map((condition) => ({ condition, contentTypes: SCRIPT_CONTENT_TYPES })),
+    ...(options.responseStage
+      ? conditions.flatMap((condition) => {
+          const regexFilter = condition.regexFilter?.replaceAll(SCRIPT_INSTALL_FILE_EXTENSION_REGEX, String.raw`\.ts`);
+          return regexFilter && regexFilter !== condition.regexFilter
+            ? [{ condition: { ...condition, regexFilter }, contentTypes: TYPESCRIPT_CONTENT_TYPES }]
+            : [];
+        })
+      : []),
+  ];
+  const redirectRules = redirectInputs.map(
+    ({ condition, contentTypes }, idx): chrome.declarativeNetRequest.Rule => ({
       id: INSTALL_REDIRECT_RULE_ID_MIN + idx,
       priority: INTERNAL_DNR_PRIORITY,
       action: {
@@ -72,13 +101,25 @@ export function listenScriptInstallNavigation(
         redirect: { regexSubstitution: `${installPageUrl}?url=\\1` },
       },
       condition: options.responseStage
-        ? { ...condition, responseHeaders: [{ header: "Content-Type", values: SCRIPT_CONTENT_TYPES }] }
+        ? { ...condition, responseHeaders: [{ header: "Content-Type", values: contentTypes }] }
         : condition,
     })
   );
   const rules = [...redirectRules, ...guardRules];
   chrome.declarativeNetRequest.updateSessionRules(
-    { removeRuleIds: rules.map((rule) => rule.id), addRules: rules },
+    {
+      removeRuleIds: [
+        ...Array.from(
+          { length: INSTALL_REDIRECT_RULE_ID_MAX - INSTALL_REDIRECT_RULE_ID_MIN + 1 },
+          (_, i) => i + INSTALL_REDIRECT_RULE_ID_MIN
+        ),
+        ...Array.from(
+          { length: INSTALL_GUARD_RULE_ID_MAX - INSTALL_GUARD_RULE_ID_MIN + 1 },
+          (_, i) => i + INSTALL_GUARD_RULE_ID_MIN
+        ),
+      ],
+      addRules: rules,
+    },
     () => {
       if (chrome.runtime.lastError) {
         console.error(

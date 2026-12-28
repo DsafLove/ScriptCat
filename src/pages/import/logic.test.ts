@@ -50,6 +50,7 @@ function mkScriptData(p: {
   requires?: unknown[];
   resources?: unknown[];
   requiresCss?: unknown[];
+  definitions?: unknown[];
   error?: string;
 }): ScriptData {
   const base: ScriptData = {
@@ -58,6 +59,7 @@ function mkScriptData(p: {
     requires: (p.requires as never) ?? [],
     requiresCss: (p.requiresCss as never) ?? [],
     resources: (p.resources as never) ?? [],
+    ...(p.definitions ? { definitions: p.definitions as never } : {}),
     install: !p.error,
     options: {
       options: {} as never,
@@ -120,6 +122,7 @@ describe("countValues / hasResources 数据量推导", () => {
     expect(hasResources(mkScriptData({ resources: [{}] }))).toBe(true);
     expect(hasResources(mkScriptData({ requires: [{}] }))).toBe(true);
     expect(hasResources(mkScriptData({ requiresCss: [{}] }))).toBe(true);
+    expect(hasResources(mkScriptData({ definitions: [{}] }))).toBe(true);
     expect(hasResources(mkScriptData({}))).toBe(false);
   });
 });

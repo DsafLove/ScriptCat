@@ -16,9 +16,11 @@ export default function MockCodeEditor({
   onEditorMount,
   onReady,
   ref,
+  language = "javascript",
 }: {
   id: string;
   code?: string;
+  language?: "javascript" | "typescript";
   diffCode?: string;
   onEditorMount?: (editor: unknown) => void;
   onReady?: () => void;
@@ -34,5 +36,7 @@ export default function MockCodeEditor({
     if (!diffCode) onEditorMount?.({});
     onReady?.();
   }, [diffCode, onEditorMount, onReady]);
-  return <div data-testid="code-body" data-id={id} data-code={code} data-diff={diffCode ?? ""} />;
+  return (
+    <div data-testid="code-body" data-id={id} data-code={code} data-language={language} data-diff={diffCode ?? ""} />
+  );
 }

@@ -1491,9 +1491,10 @@ describe("MQ 事件处理效果（enableScripts / deleteScripts / sortedScripts�
 describe("restoreJSCodeFromCompiledResource 还原代码时的生效 metadata", () => {
   // 设置面板改运行时机只写 selfMetadata，脚本自带 metadata 原封不动；
   // 还原路径若只看自带 metadata，重新注册后用户覆写就会静默失效（#1649）。
-  const createContext = (script: Script) => {
+  const createContext = (script: Script, code = "// test code") => {
     const { runtime, mockScriptService } = _createRuntimeContext();
     const scriptRes = _createScriptRunResource(script);
+    scriptRes.code = code;
     const compiledResource: CompiledResource = {
       name: script.name,
       flag: `#-${script.uuid}`,
@@ -1510,12 +1511,13 @@ describe("restoreJSCodeFromCompiledResource 还原代码时的生效 metadata", 
       originalUrlPatterns: null,
     };
     mockScriptService.buildScriptRunResource.mockResolvedValue(scriptRes);
+    const scriptCodeDAO = { get: vi.fn().mockResolvedValue({ code: "console.log(1);" }) };
     (runtime as any).script = {
       ...mockScriptService,
-      scriptCodeDAO: { get: vi.fn().mockResolvedValue({ code: "console.log(1);" }) },
+      scriptCodeDAO,
     };
     (runtime as any).resource = { resourceDAO: { get: vi.fn().mockResolvedValue(undefined) } };
-    return { runtime, compiledResource };
+    return { runtime, compiledResource, scriptCodeDAO };
   };
 
   it("selfMetadata 覆写 run-at=context-menu 时，还原的代码应包裹 GM_registerMenuCommand", async () => {
@@ -1539,6 +1541,49 @@ describe("restoreJSCodeFromCompiledResource 还原代码时的生效 metadata", 
 
     const code = await runtime.restoreJSCodeFromCompiledResource(script, compiledResource);
 
+    expect(code).toContain("performance.dispatchEvent");
+  });
+
+  it("恢复已有 compiled resource 时仍从 authored TypeScript 编译普通脚本", async () => {
+    const script = _createMockScript({
+      metadata: { match: ["https://www.example.com/*"], language: ["typescript"] },
+    });
+    const source = `// ==UserScript==
+// @name test-script
+// @namespace example
+// @language typescript
+// ==/UserScript==
+const answer: number = 42;`;
+    const { runtime, compiledResource, scriptCodeDAO } = createContext(script);
+    scriptCodeDAO.get.mockResolvedValue({ code: source });
+
+    const code = await runtime.restoreJSCodeFromCompiledResource(script, compiledResource);
+
+    expect(code).toContain("const answer = 42;");
+    expect(code).not.toContain(": number");
+  });
+
+  it("恢复 early-start compiled resource 时先转译当前 authored source", async () => {
+    const script = _createMockScript({
+      metadata: {
+        match: ["https://www.example.com/*"],
+        language: ["typescript"],
+        "early-start": [""],
+        "run-at": ["document-start"],
+      },
+    });
+    const source = `// ==UserScript==
+// @name test-script
+// @namespace example
+// @language typescript
+// ==/UserScript==
+const answer: number = 42;`;
+    const { runtime, compiledResource } = createContext(script, source);
+
+    const code = await runtime.restoreJSCodeFromCompiledResource(script, compiledResource);
+
+    expect(code).toContain("const answer = 42;");
+    expect(code).not.toContain(": number");
     expect(code).toContain("performance.dispatchEvent");
   });
 });

@@ -7,6 +7,12 @@ import { mockIntersectionObserver } from "@Tests/mockIntersectionObserver";
 vi.mock("./useInstallData", () => ({ useInstallData: vi.fn() }));
 // Monaco 编辑器无法在 DOM 测试环境中渲染(需 worker + ThemeProvider),用桩替换
 vi.mock("@App/pages/components/CodeEditor", () => import("@Tests/mocks/CodeEditor.tsx"));
+vi.mock("@App/pages/components/CodeEditor/useRemoteDefinitionLibraries", () => ({
+  useRemoteDefinitionLibraries: () => null,
+}));
+vi.mock("monaco-editor", () => ({
+  languages: { typescript: { javascriptDefaults: {}, typescriptDefaults: {} } },
+}));
 
 import { revealLine } from "@Tests/mocks/CodeEditor";
 import { useInstallData, type InstallView } from "./useInstallData";

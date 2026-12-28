@@ -44,6 +44,7 @@ import type {
 } from "../queue";
 import { CLOUD_SYNC_QUEUE_KEY } from "../queue";
 import { buildScriptRunResourceBasic, selfMetadataUpdate } from "./utils";
+import { prepareScriptSourceCode } from "./script_transpiler";
 import { extractUrlPatterns, getMatchPatternHost } from "@App/pkg/utils/url_matcher";
 import { isUrlIncluded } from "@App/pkg/utils/match";
 import {
@@ -162,10 +163,10 @@ export class ScriptService {
     // 从安装入口（本地文件 / 中间页 #url=）解析出脚本地址并打开安装页
     const openInstallFromEntry = (req: { url: string; tabId: number }) => {
       let targetUrl: string;
-      // 判断是否为 file:///*/*.user.js 或 file:///*/*.skill.js（skill 仅 agent 启用时）
+      // 判断是否为本地用户脚本或 skill（skill 仅 agent 启用时）
       if (
         req.url.startsWith("file://") &&
-        (req.url.endsWith(".user.js") || (EnableAgent && req.url.endsWith(".skill.js")))
+        (req.url.endsWith(".user.js") || req.url.endsWith(".user.ts") || (EnableAgent && req.url.endsWith(".skill.js")))
       ) {
         targetUrl = req.url;
       } else {
@@ -211,6 +212,7 @@ export class ScriptService {
       {
         url: [
           { schemes: ["file"], pathSuffix: ".user.js" },
+          { schemes: ["file"], pathSuffix: ".user.ts" },
           // Skill 安装入口仅在 agent 启用时拦截（正式版屏蔽）
           ...(EnableAgent
             ? [
@@ -325,6 +327,7 @@ export class ScriptService {
     param: TScriptInstallParam,
     options?: { skipUpdateCacheReconcile?: boolean }
   ): Promise<TScriptInstallReturn> {
+    prepareScriptSourceCode(param.script.name, param.script.uuid, param.code);
     param.upsertBy = param.upsertBy || "user";
     const { script, upsertBy, createtime, updatetime } = param;
     // 删 storage cache
@@ -425,7 +428,7 @@ export class ScriptService {
       // Cache更新 & 下载资源
       await Promise.all([
         compiledResourceUpdatePromise,
-        this.resourceService.updateResourceByTypes(script, ["require", "require-css", "resource"]),
+        this.resourceService.updateResourceByTypes(script, ["require", "require-css", "resource", "definition"]),
       ]);
       // 广播一下
       // Runtime 会负责更新 CompiledResource
@@ -781,7 +784,10 @@ export class ScriptService {
     const script = await this.fetchInfo(uuid);
     if (!script) return null;
     const scriptRes = await this.buildScriptRunResource(script);
-    scriptRes.code = compileScriptCode(scriptRes);
+    scriptRes.code = compileScriptCode(
+      scriptRes,
+      prepareScriptSourceCode(scriptRes.name, scriptRes.uuid, scriptRes.code)
+    );
     return scriptRes;
   }
 

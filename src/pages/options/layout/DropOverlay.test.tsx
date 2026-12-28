@@ -15,6 +15,7 @@ describe("DropOverlay", () => {
     render(<DropOverlay active />);
     expect(screen.getByTestId("drop-overlay")).toBeInTheDocument();
     expect(screen.getByText("拖拽脚本或 Skill 到此处安装")).toBeInTheDocument();
+    expect(screen.getByText(".user.ts")).toBeInTheDocument();
     expect(screen.getByText(".zip")).toBeInTheDocument();
   });
 });

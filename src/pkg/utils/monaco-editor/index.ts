@@ -697,7 +697,7 @@ const getUnsupportedGrantMarkers = (blocks: MetadataAlignmentBlock[]): editor.IM
   }));
 
 const updateScriptcatMetadataMarkers = (model: editor.ITextModel) => {
-  if (model.getLanguageId() !== "javascript") {
+  if (model.getLanguageId() !== "javascript" && model.getLanguageId() !== "typescript") {
     editor.setModelMarkers(model, scriptcatMarkerOwner, []);
     metadataBlockRangeByModel.set(model, null);
     return;
@@ -756,7 +756,7 @@ const registerScriptcatMetadataMarkerProvider = () => {
   const registerMetadataModel = (model: editor.ITextModel) => {
     updateScriptcatMetadataMarkers(model);
     model.onDidChangeContent((event) => {
-      if (model.getLanguageId() !== "javascript") return;
+      if (model.getLanguageId() !== "javascript" && model.getLanguageId() !== "typescript") return;
       if (contentChangeCanAffectMetadataMarkers(model, event, metadataBlockRangeByModel.get(model) ?? null)) {
         updateScriptcatMetadataMarkers(model);
       }
@@ -824,61 +824,63 @@ export function registerEditor() {
   // provider 注册始终执行，不受 worker 复用影响
   registerScriptcatMetadataMarkerProvider();
 
-  languages.registerHoverProvider("javascript", {
-    provideHover: (model, position) => {
-      const lineText = model.getLineContent(position.lineNumber);
-      const grantValuePrompt = getGrantValueHoverPrompt(lineText, position.column);
-      if (grantValuePrompt) {
-        return {
-          contents: [
-            {
-              value: grantValuePrompt,
-              supportHtml: true,
-            },
-          ],
-        };
-      }
+  for (const modelLanguage of ["javascript", "typescript"] as const) {
+    languages.registerHoverProvider(modelLanguage, {
+      provideHover: (model, position) => {
+        const lineText = model.getLineContent(position.lineNumber);
+        const grantValuePrompt = getGrantValueHoverPrompt(lineText, position.column);
+        if (grantValuePrompt) {
+          return {
+            contents: [
+              {
+                value: grantValuePrompt,
+                supportHtml: true,
+              },
+            ],
+          };
+        }
 
-      const metadataCommentMatch = metadataHoverPattern.exec(lineText);
+        const metadataCommentMatch = metadataHoverPattern.exec(lineText);
 
-      if (metadataCommentMatch) {
-        const [, , metadataTag] = metadataCommentMatch;
-        const baseTag = resolveMetadataTagBase(metadataTag) as keyof EditorLangEntryPrompt;
-        return {
-          contents: [
-            {
-              value: promptByMetadataTag[baseTag] || currentEditorLang.undefinedPrompt,
-              supportHtml: true,
-            },
-          ],
-        };
-      }
+        if (metadataCommentMatch) {
+          const [, , metadataTag] = metadataCommentMatch;
+          const baseTag = resolveMetadataTagBase(metadataTag) as keyof EditorLangEntryPrompt;
+          return {
+            contents: [
+              {
+                value: promptByMetadataTag[baseTag] || currentEditorLang.undefinedPrompt,
+                supportHtml: true,
+              },
+            ],
+          };
+        }
 
-      if (/==UserScript==/.test(lineText)) {
-        return { contents: [{ value: currentEditorLang.thisIsAUserScript }] };
-      }
+        if (/==UserScript==/.test(lineText)) {
+          return { contents: [{ value: currentEditorLang.thisIsAUserScript }] };
+        }
 
-      return null;
-    },
-  });
-
-  languages.registerCodeActionProvider(
-    "javascript",
-    {
-      provideCodeActions: (model /** ITextModel */, range /** Range */, context /** CodeActionContext */) => {
-        const eslintFixMap = getMonacoEnvironment()?.eslintFixMap;
-        const lineText = model.getLineContent(range.startLineNumber);
-        const actions = [
-          ...getMetadataLineActions(model, range.startLineNumber, lineText, context.markers),
-          ...getMetadataAlignmentActions(model, range.startLineNumber, context.markers),
-          ...context.markers.flatMap((marker) => getMarkerCodeActions(model, marker, eslintFixMap)),
-        ];
-
-        return { actions, dispose: noop };
+        return null;
       },
-    },
-    { providedCodeActionKinds: ["quickfix"] }
-  );
+    });
+
+    languages.registerCodeActionProvider(
+      modelLanguage,
+      {
+        provideCodeActions: (model /** ITextModel */, range /** Range */, context /** CodeActionContext */) => {
+          const eslintFixMap = getMonacoEnvironment()?.eslintFixMap;
+          const lineText = model.getLineContent(range.startLineNumber);
+          const actions = [
+            ...getMetadataLineActions(model, range.startLineNumber, lineText, context.markers),
+            ...getMetadataAlignmentActions(model, range.startLineNumber, context.markers),
+            ...context.markers.flatMap((marker) => getMarkerCodeActions(model, marker, eslintFixMap)),
+          ];
+
+          return { actions, dispose: noop };
+        },
+      },
+      { providedCodeActionKinds: ["quickfix"] }
+    );
+  }
 
   // 设定编译器选项与额外类型定义
   Promise.all([systemConfig.getEditorConfig(), systemConfig.getEditorTypeDefinition()]).then(
@@ -889,8 +891,13 @@ export function registerEditor() {
         allowNonTsExtensions: true,
         ...options,
       });
+      languages.typescript.typescriptDefaults.setCompilerOptions({
+        allowNonTsExtensions: true,
+        ...options,
+      });
       // 注册类型定义
       languages.typescript.javascriptDefaults.addExtraLib(typeDefinition, "scriptcat.d.ts");
+      languages.typescript.typescriptDefaults.addExtraLib(typeDefinition, "scriptcat.d.ts");
     }
   );
 }

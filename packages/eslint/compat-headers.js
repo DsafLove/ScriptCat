@@ -18,6 +18,7 @@ const compatMap = {
     "early-start": [],
     "require-css": [],
     definition: [],
+    language: [],
     // supportURL 的同义写法
     support: [],
     allFrames: [],

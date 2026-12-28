@@ -8,6 +8,7 @@ import type { ValueService } from "./value";
 import type { ResourceService } from "./resource";
 import type { ScriptDAO } from "@App/app/repo/scripts";
 import { EnableAgent } from "@App/app/const";
+import { scriptInstallUrlRules } from "@App/pkg/utils/script_install_url";
 import type * as Utils from "@App/pkg/utils/utils";
 
 const h = vi.hoisted(() => ({ openInCurrentTab: vi.fn() }));
@@ -160,6 +161,15 @@ describe("ScriptService.listenerScriptInstall —— 安装入口只负责打开
       expect(openInstallPage).toHaveBeenCalledWith(SCRIPT_URL, { source: "user", byWebRequest: true }, 1);
     });
 
+    it("TypeScript 脚本被其他扩展重定向时也只打开一次安装页", () => {
+      const url = "https://example.com/demo.user.ts";
+      service.listenerScriptInstall();
+      browser.navigateWithExtensionRedirect(1, url, `https://www.tampermonkey.net/script_installation.php#url=${url}`);
+
+      expect(openInstallPage).toHaveBeenCalledTimes(1);
+      expect(openInstallPage).toHaveBeenCalledWith(url, { source: "user", byWebRequest: true }, 1);
+    });
+
     it.runIf(EnableAgent)("原标签页被其他扩展拿走时，Skill 包交给安装页按地址处理，同样在新标签页打开", () => {
       service.listenerScriptInstall();
       browser.navigateWithExtensionRedirect(1, "https://example.com/demo.cat.md", "chrome-extension://other/page.html");
@@ -184,12 +194,13 @@ describe("ScriptService.listenerScriptInstall —— 安装入口只负责打开
       expect(openInstallPage).toHaveBeenCalledWith(SCRIPT_URL, { source: "user", byWebRequest: true });
     });
 
-    it("打开本地 .user.js 文件只应打开一次脚本猫安装页", () => {
+    it.each(["js", "ts"])("打开本地 .user.%s 文件只应打开一次脚本猫安装页", (extension) => {
       service.listenerScriptInstall();
-      browser.navigate(1, "file:///home/user/demo.user.js");
+      const url = `file:///home/user/demo.user.${extension}`;
+      browser.navigate(1, url);
 
       expect(openInstallPage).toHaveBeenCalledTimes(1);
-      expect(openInstallPage).toHaveBeenCalledWith("file:///home/user/demo.user.js", {
+      expect(openInstallPage).toHaveBeenCalledWith(url, {
         source: "user",
         byWebRequest: true,
       });
@@ -208,7 +219,7 @@ describe("ScriptService.listenerScriptInstall —— 安装入口只负责打开
     const redirects = addRules.filter((rule) => rule.action.type === "redirect");
     const guards = addRules.filter((rule) => rule.action.type === "allow");
     expect(redirects.length).toBeGreaterThan(0);
-    expect(guards).toHaveLength(redirects.length);
+    expect(guards).toHaveLength(scriptInstallUrlRules({ skill: EnableAgent }).length);
     expect(redirects.length + guards.length).toBe(addRules.length);
     for (const rule of redirects) {
       expect(rule.action.redirect?.regexSubstitution).toBe(`${chrome.runtime.getURL("/src/install.html")}?url=\\1`);

@@ -26,6 +26,7 @@ describe("元数据指令支持判定", () => {
       "exclude",
       "exclude-match",
       "grant",
+      "language",
       "run-at",
       "run-in",
       "noframes",
@@ -109,6 +110,16 @@ describe("GM 能力支持判定", () => {
 });
 
 describe("元数据取值支持判定", () => {
+  it("只支持 @language typescript，未知或被忽略的后续语言值会报告为不生效", () => {
+    expect(ineffectiveMetadataValues({ language: ["typescript"] })).toEqual([]);
+    expect(ineffectiveMetadataValues({ language: ["javascript"] })).toEqual([
+      { tag: "language", index: 0, value: "javascript" },
+    ]);
+    expect(ineffectiveMetadataValues({ language: ["typescript", "javascript"] })).toEqual([
+      { tag: "language", index: 1, value: "javascript" },
+    ]);
+  });
+
   it("取值在脚本猫认得的范围内时不报", () => {
     expect(
       ineffectiveMetadataValues({

@@ -18,6 +18,7 @@ import { SCRIPT_TYPE_NORMAL, SCRIPT_STATUS_ENABLE, SCRIPT_RUN_STATUS_COMPLETE } 
 import type { ScriptMatchInfo } from "./types";
 import { extractUrlPatterns, RuleTypeBit } from "@App/pkg/utils/url_matcher";
 import { isUrlExcluded, isUrlIncluded } from "@App/pkg/utils/match";
+import { prepareScriptSourceCode } from "./script_transpiler";
 
 describe.concurrent("parseUrlSRI", () => {
   it.concurrent("should parse URL SRI", () => {
@@ -494,6 +495,143 @@ describe.concurrent("compileInjectionCode", () => {
     expect(result).toContain("return(async function(){");
     // 使用 compileInjectScript 包裹（window[flag] = function(){...}）
     expect(result).toContain("window['#-test-uuid']");
+  });
+
+  it("TypeScript 元数据会在注入包装前擦除类型语法并保留脚本头注释", () => {
+    const scriptRes = createMockScriptRes({
+      code: `// ==UserScript==
+// @name Test Script
+// @namespace test.namespace
+// @language typescript
+// ==/UserScript==
+interface Options { value: number }
+const options: Options = { value: 1 };
+console.log(options.value);`,
+      metadata: { language: ["typescript"] },
+    });
+
+    const preparedSource = prepareScriptSourceCode(scriptRes.name, scriptRes.uuid, scriptRes.code);
+    const result = compileInjectionCode(scriptRes, preparedSource, []);
+
+    expect(preparedSource.match(/==UserScript==/g)).toHaveLength(1);
+    expect(result).toContain("// @language typescript");
+    expect(result).toContain("const options = { value: 1 };");
+    expect(result).not.toContain("interface Options");
+    expect(result).not.toContain(": Options");
+    expect(result).not.toContain('"use strict"');
+  });
+
+  it("TypeScript transpilation restores metadata removed with an erased declaration", () => {
+    const source = `const before = 1;
+// ==UserScript==
+// @name Test Script
+// @namespace test.namespace
+// @language typescript
+// ==/UserScript==
+interface Options {
+  value: number;
+}
+const options: Options = { value: 1 };`;
+
+    const result = prepareScriptSourceCode("Test Script", "test-uuid", source);
+
+    expect(result.match(/==UserScript==/g)).toHaveLength(1);
+    expect(result).toContain("// @language typescript");
+    expect(result).toContain("const before = 1;");
+    expect(result).toContain("const options = { value: 1 };");
+  });
+
+  it("TypeScript transpilation does not duplicate metadata already preserved by emit", () => {
+    const source = `// ==UserScript==
+// @name Test Script
+// @namespace test.namespace
+// @language typescript
+// ==/UserScript==
+const value: number = 1;`;
+
+    const result = prepareScriptSourceCode("Test Script", "test-uuid", source);
+
+    expect(result.match(/==UserScript==/g)).toHaveLength(1);
+    expect(result).toContain("const value = 1;");
+  });
+
+  it("无语言标记的 JavaScript 维持原有源码行为", () => {
+    const scriptRes = createMockScriptRes({ code: "const value = 1;", metadata: {} });
+
+    const result = compileInjectionCode(scriptRes, scriptRes.code, []);
+
+    expect(result).toContain("const value = 1;");
+  });
+
+  it("TypeScript 语法错误会带脚本身份与位置拒绝编译", () => {
+    const scriptRes = createMockScriptRes({
+      code: `// ==UserScript==
+// @name Test Script
+// @namespace test.namespace
+// @language typescript
+// ==/UserScript==
+const value: = 1;`,
+      metadata: { language: ["typescript"] },
+    });
+
+    expect(() => prepareScriptSourceCode(scriptRes.name, scriptRes.uuid, scriptRes.code)).toThrow(
+      /Test Script.*user\.ts:6:/i
+    );
+  });
+
+  it("未知语言不会退回 JavaScript 原文执行", () => {
+    const scriptRes = createMockScriptRes({
+      code: `// ==UserScript==
+// @name Test Script
+// @namespace test.namespace
+// @language flow
+// ==/UserScript==
+this should not be injected`,
+      metadata: { language: ["flow"] },
+    });
+
+    expect(() => prepareScriptSourceCode(scriptRes.name, scriptRes.uuid, scriptRes.code)).toThrow(/unsupported.*flow/i);
+  });
+
+  it("TypeScript module 语法不会生成依赖不存在模块系统的 JavaScript", () => {
+    const scriptRes = createMockScriptRes({
+      code: `// ==UserScript==
+// @name Test Script
+// @namespace test.namespace
+// @language typescript
+// ==/UserScript==
+import { value } from "./dependency";
+console.log(value);`,
+    });
+
+    expect(() => prepareScriptSourceCode(scriptRes.name, scriptRes.uuid, scriptRes.code)).toThrow(
+      /Test Script.*user\.ts:6:1/i
+    );
+  });
+
+  it("TypeScript external import-equals 不会生成不可用的 require", () => {
+    const source = `// ==UserScript==
+// @name Test Script
+// @namespace test.namespace
+// @language typescript
+// ==/UserScript==
+import foo = require("foo");
+foo();`;
+
+    expect(() => prepareScriptSourceCode("Test Script", "test-uuid", source)).toThrow(/modules are not supported/i);
+  });
+
+  it("TypeScript namespace import-equals remains supported", () => {
+    const source = `// ==UserScript==
+// @name Test Script
+// @namespace test.namespace
+// @language typescript
+// ==/UserScript==
+namespace Foo { export const value = 1; }
+import Bar = Foo;
+console.log(Bar.value);`;
+
+    expect(prepareScriptSourceCode("Test Script", "test-uuid", source)).toContain("var Bar = Foo;");
   });
 });
 

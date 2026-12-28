@@ -1,5 +1,6 @@
 import type { SCMetadata } from "@App/app/repo/metadata";
 import { getGrantCandidates } from "@App/app/service/content/gm_api/grant";
+import { SUPPORTED_SCRIPT_LANGUAGE_VALUES } from "./script_language";
 import { extractUrlPatterns } from "./url_matcher";
 
 /**
@@ -35,9 +36,11 @@ const CONSUMED_TAGS = [
   "exclude-match",
   "connect",
   "grant",
+  "language",
   "require",
   "require-css",
   "resource",
+  "definition",
   "run-at",
   "run-in",
   "noframes",
@@ -66,8 +69,6 @@ const CONSUMED_TAGS = [
 
 // 脚本猫不消费，但也不改变脚本运行行为的指令：著作信息、脚本站元数据、构建提示。
 // 它们出现在脚本里是正常的，标成「不生效」只会制造噪音。
-// definition 是脚本猫自己文档化的编辑器指令，当前没有任何消费方；在它被实现或从文档撤下之前
-// 按信息类处理，避免安装页对着脚本猫自己的文档报警。
 const INFORMATIONAL_TAGS = [
   "license",
   "copyright",
@@ -80,7 +81,6 @@ const INFORMATIONAL_TAGS = [
   "support",
   "installurl",
   "compatible",
-  "definition",
   "contributor",
   "contributors",
   "collaborator",
@@ -131,15 +131,19 @@ export const SCRIPTCAT_ONLY_METADATA_TAGS: ReadonlySet<string> = new Set([
   "cloudserver",
   "exportvalue",
   "exportcookie",
+  "definition",
+  "language",
   "scripturl",
 ]);
 
-// 运行时按 metadata[tag][0] 与这些取值逐字比较，其余取值（含大小写不同）都会回退到默认行为：
+// 有限值按 metadata[tag][0] 逐字比较；language 以外的未知值会回退到默认行为：
 // run-at → getRunAt / isContextMenuScript / script_executor；run-in → runtime.ts；
 // inject-into → isInjectIntoContent，page 即默认行为；unwrap / early-start → metadataBlankOrTrue。
+// 未知 @language 值则在脚本准备时拒绝执行，避免把非 JavaScript 源码当作 JavaScript 注入。
 // false 与不写的效果一致，写出来也符合作者本意，不算不生效。
 const BLANK_OR_BOOLEAN = new Set(["", "true", "false"]);
 const SUPPORTED_TAG_VALUES: Readonly<Record<string, ReadonlySet<string>>> = {
+  language: new Set(SUPPORTED_SCRIPT_LANGUAGE_VALUES),
   "run-at": new Set(["document-start", "document-body", "document-end", "document-idle", "context-menu"]),
   "run-in": new Set(["all", "normal-tabs", "incognito-tabs"]),
   "inject-into": new Set(["page", "content"]),
@@ -156,7 +160,7 @@ export interface IneffectiveMetadataValue {
   value: string;
 }
 
-/** 受支持指令里不会按写法生效的取值：不在白名单内、运行时只读第一个而被忽略的后续取值、解析不出规则的 @match/@exclude-match */
+/** 不会按写法生效的值：白名单外取值、运行时忽略的后续值、或解析不出规则的 @match/@exclude-match */
 export function ineffectiveMetadataValues(metadata: SCMetadata): IneffectiveMetadataValue[] {
   const result: IneffectiveMetadataValue[] = [];
   for (const [tag, allowed] of Object.entries(SUPPORTED_TAG_VALUES)) {

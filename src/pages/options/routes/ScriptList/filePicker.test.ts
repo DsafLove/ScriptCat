@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { pickScriptFiles } from "./filePicker";
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -28,5 +29,29 @@ describe("filePicker", () => {
     );
     const items = await pickScriptFiles();
     expect(items).toEqual([]);
+  });
+
+  it("允许选择 JavaScript 和 TypeScript 文件", async () => {
+    const showOpenFilePicker = vi.fn(async (_options: { types: { accept: Record<string, string[]> }[] }) => []);
+    vi.stubGlobal("showOpenFilePicker", showOpenFilePicker);
+
+    await pickScriptFiles();
+
+    const options = showOpenFilePicker.mock.calls[0][0];
+    expect(
+      options.types.flatMap((type: { accept: Record<string, string[]> }) => Object.values(type.accept).flat())
+    ).toEqual(expect.arrayContaining([".js", ".ts"]));
+  });
+
+  it("回退文件选择器也允许 TypeScript 文件", async () => {
+    vi.stubGlobal("showOpenFilePicker", undefined);
+    Reflect.deleteProperty(window, "showOpenFilePicker");
+    const click = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(function (this: HTMLInputElement) {
+      expect(this.accept.split(",")).toEqual(expect.arrayContaining([".js", ".ts"]));
+      this.dispatchEvent(new Event("change"));
+    });
+
+    await expect(pickScriptFiles()).resolves.toEqual([]);
+    click.mockRestore();
   });
 });

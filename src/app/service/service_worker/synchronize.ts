@@ -313,10 +313,11 @@ export class SynchronizeService {
     }
     const lastModificationDate = script.updatetime || script.createtime || undefined;
     const [values, valueRet] = await this.value.getScriptValueDetails(script);
-    const [requires, requiresCss, resources] = await this.resource.getResourceByTypes(script, [
+    const [requires, requiresCss, resources, definitions] = await this.resource.getResourceByTypes(script, [
       "require",
       "require-css",
       "resource",
+      "definition",
     ]);
     const storage: ValueStorage = {
       data: { ...values },
@@ -344,6 +345,7 @@ export class SynchronizeService {
       requires: this.resourceToBackdata(requires),
       requiresCss: this.resourceToBackdata(requiresCss),
       resources: this.resourceToBackdata(resources),
+      ...(Object.keys(definitions).length > 0 ? { definitions: this.resourceToBackdata(definitions) } : {}),
       storage,
       lastModificationDate,
     } satisfies ScriptBackupData;
@@ -379,12 +381,14 @@ export class SynchronizeService {
     requires: ResourceBackup[];
     resources: ResourceBackup[];
     requiresCss: ResourceBackup[];
+    definitions?: ResourceBackup[];
   }): Promise<string[]> {
-    const { uuid, requires, resources, requiresCss } = data;
+    const { uuid, requires, resources, requiresCss, definitions = [] } = data;
     const items: Array<{ res: ResourceBackup; type: ResourceType }> = [
       ...requires.map((res) => ({ res, type: "require" as ResourceType })),
       ...resources.map((res) => ({ res, type: "resource" as ResourceType })),
       ...requiresCss.map((res) => ({ res, type: "require-css" as ResourceType })),
+      ...definitions.map((res) => ({ res, type: "definition" as ResourceType })),
     ];
     const settled = await Promise.allSettled(
       items.map(({ res, type }) => this.resource.importResource(uuid, res, type))

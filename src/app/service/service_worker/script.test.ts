@@ -2,7 +2,14 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { randomUUID } from "crypto";
 import { initTestEnv } from "@Tests/utils";
 import { ScriptService } from "./script";
-import { ScriptDAO, SCRIPT_TYPE_NORMAL, SCRIPT_STATUS_ENABLE, SCRIPT_RUN_STATUS_COMPLETE } from "@App/app/repo/scripts";
+import {
+  ScriptDAO,
+  SCRIPT_TYPE_BACKGROUND,
+  SCRIPT_TYPE_CRONTAB,
+  SCRIPT_TYPE_NORMAL,
+  SCRIPT_STATUS_ENABLE,
+  SCRIPT_RUN_STATUS_COMPLETE,
+} from "@App/app/repo/scripts";
 import { TrashScriptDAO, type TrashScript } from "@App/app/repo/trash_script";
 import type { Script } from "@App/app/repo/scripts";
 import { PendingUpdateCodeDAO } from "@App/app/repo/pending_update_code";
@@ -70,15 +77,17 @@ const makeTrashScript = (overrides: Partial<TrashScript> = {}): TrashScript => (
 });
 
 /** 构造一个依赖齐备的 ScriptService,并返回可断言的协作者 */
-export const buildService = () => {
+export const buildService = (overrides: { valueService?: ValueService; resourceService?: ResourceService } = {}) => {
   const mq = new MessageQueue();
   const server = new Server("test", new MockMessage(new EventEmitter<string, any>()));
   const group = server.group("script");
   const systemConfig = new SystemConfig(mq);
   const scriptDAO = new ScriptDAO();
   // installScript 会调 updateResourceByTypes 下载资源;单元测试不关心资源下载,给个 no-op 即可
-  const resourceService = { updateResourceByTypes: async () => {} } as unknown as ResourceService;
-  const service = new ScriptService(systemConfig, group, mq, {} as ValueService, resourceService, scriptDAO);
+  const resourceService =
+    overrides.resourceService ?? ({ updateResourceByTypes: async () => {} } as unknown as ResourceService);
+  const valueService = overrides.valueService ?? ({} as ValueService);
+  const service = new ScriptService(systemConfig, group, mq, valueService, resourceService, scriptDAO);
   service.scriptCodeDAO.useCache = false;
   // 复用 service 自己持有的实例（而非各 new 一份）：ScriptService 只给这两个 DAO 开了缓存，
   // 若测试另起一份未缓存的实例，写读会各自维护一份模块内缓存，读写顺序一旦不再是先写后读就会静默错数据。
@@ -90,12 +99,64 @@ const saveTrashWithCode = (dao: TrashScriptDAO, overrides: Partial<TrashScript>,
 
 const resetActiveScriptData = () => chrome.storage.local.clear();
 
-describe("ScriptService.purgeScripts —— 彻底删除", () => {
+describe("ScriptService", () => {
   beforeEach(async () => {
     await resetActiveScriptData();
     // trash_enabled/trash_retention_days 不在 STORAGE_LOCAL_KEYS 里，走 chrome.storage.sync，
     // 不清会把上一个用例写入的值泄漏到这里
     await chrome.storage.sync.clear();
+  });
+
+  describe("background userscript runtime preparation", () => {
+    const createRuntimeService = () =>
+      buildService({
+        valueService: { getScriptValue: vi.fn().mockResolvedValue({}) } as unknown as ValueService,
+        resourceService: {
+          updateResourceByTypes: async () => {},
+          getScriptResourceValueByType: vi.fn().mockResolvedValue({ require: {}, "require-css": {}, resource: {} }),
+        } as unknown as ResourceService,
+      });
+
+    it("background and scheduled scripts are transpiled before sandbox handoff", async () => {
+      const { service, scriptDAO, codeDAO } = createRuntimeService();
+      const source = `// ==UserScript==
+    // @name Runtime TypeScript
+    // @namespace example
+    // @language typescript
+    // ==/UserScript==
+    const answer: number = 42;`;
+      for (const [uuid, type] of [
+        ["background", SCRIPT_TYPE_BACKGROUND],
+        ["scheduled", SCRIPT_TYPE_CRONTAB],
+      ] as const) {
+        await scriptDAO.save(
+          makeScript({ uuid, name: "Runtime TypeScript", type, metadata: { language: ["typescript"] } })
+        );
+        await codeDAO.save({ uuid, code: source });
+
+        const prepared = await service.getScriptRunResourceByUUID(uuid);
+
+        expect(prepared?.code).toContain("const answer = 42;");
+        expect(prepared?.code).not.toContain(": number");
+      }
+    });
+
+    it("invalid TypeScript rejects background preparation instead of handing source to the sandbox", async () => {
+      const { service, scriptDAO, codeDAO } = createRuntimeService();
+      const uuid = "invalid-background";
+      await scriptDAO.save(makeScript({ uuid, name: "Runtime TypeScript", type: SCRIPT_TYPE_BACKGROUND }));
+      await codeDAO.save({
+        uuid,
+        code: `// ==UserScript==
+    // @name Runtime TypeScript
+    // @namespace example
+    // @language typescript
+    // ==/UserScript==
+    const answer: = 42;`,
+      });
+
+      await expect(service.getScriptRunResourceByUUID(uuid)).rejects.toThrow(/Runtime TypeScript.*user\.ts:6:/i);
+    });
   });
 
   it("应从回收站移除脚本并删除其代码", async () => {
@@ -643,6 +704,42 @@ describe("installScript —— 回收站 uuid 不变量", () => {
     });
 
     expect(await trashDAO.get("keep-me")).toBeDefined();
+  });
+});
+
+describe("installScript TypeScript preflight", () => {
+  beforeEach(async () => {
+    await resetActiveScriptData();
+    await chrome.storage.sync.clear();
+  });
+
+  it("rejects invalid TypeScript before persistence or install notification", async () => {
+    const { service, mq, scriptDAO, codeDAO } = buildService();
+    const uuid = "invalid-typescript-install";
+    const publish = vi.spyOn(mq, "publish");
+    const script = makeScript({
+      uuid,
+      name: "Invalid TypeScript",
+      metadata: {
+        name: ["Invalid TypeScript"],
+        namespace: ["example"],
+        language: ["typescript"],
+      },
+    });
+    const code = `// ==UserScript==
+// @name Invalid TypeScript
+// @namespace example
+// @language typescript
+// ==/UserScript==
+const value: = 42;`;
+
+    await expect(service.installScript({ script, code, upsertBy: "user" })).rejects.toThrow(
+      /Invalid TypeScript.*user\.ts:6:/i
+    );
+
+    expect(await scriptDAO.get(uuid)).toBeUndefined();
+    expect(await codeDAO.get(uuid)).toBeUndefined();
+    expect(publish).not.toHaveBeenCalled();
   });
 });
 

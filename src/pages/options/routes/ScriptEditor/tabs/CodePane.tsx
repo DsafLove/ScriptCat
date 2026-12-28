@@ -1,10 +1,15 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type { editor } from "monaco-editor";
-import { KeyCode, KeyMod } from "monaco-editor";
+import { KeyCode, KeyMod, languages } from "monaco-editor";
 import { useTranslation } from "react-i18next";
 import type { Script } from "@App/app/repo/scripts";
 import CodeEditor from "@App/pages/components/CodeEditor";
 import type { EditorTab } from "../useEditorTabs";
+import { classifyScriptSourceLanguage } from "@App/pkg/utils/script_language";
+import { parseMetadata } from "@App/pkg/utils/script_metadata";
+import { resourceClient } from "@App/pages/store/features/script";
+import { notify } from "@App/pages/components/ui/toast";
+import { useRemoteDefinitionLibraries } from "@App/pages/components/CodeEditor/useRemoteDefinitionLibraries";
 
 export interface EditorStatus {
   line: number;
@@ -14,6 +19,7 @@ export interface EditorStatus {
 
 export interface CodePaneProps {
   tab: EditorTab;
+  active: boolean;
   getScript: () => Script;
   onChange: (code: string) => void;
   onSave: (script: Script, e: editor.ICodeEditor) => void;
@@ -24,10 +30,22 @@ export interface CodePaneProps {
 }
 
 const byteSize = (code: string) => new TextEncoder().encode(code).length;
+const definitionDefaults = [languages.typescript.javascriptDefaults, languages.typescript.typescriptDefaults];
 
 function CodePaneImpl(props: CodePaneProps) {
   const { t } = useTranslation();
   const { tab } = props;
+  const [liveCode, setLiveCode] = useState(tab.code);
+  const definitionError = useRemoteDefinitionLibraries(
+    tab.uuid,
+    parseMetadata(liveCode)?.definition ?? [],
+    resourceClient,
+    definitionDefaults,
+    props.active
+  );
+  useEffect(() => {
+    if (definitionError) notify.error(`${t("script:operation_failed")}: ${definitionError.message}`);
+  }, [definitionError, t]);
   // 用 ref 保存最新回调，避免重复注册 action
   const ref = useRef(props);
   // 在 render 之后同步最新 props，供 reportStatus / handleChange 等回调读取
@@ -85,15 +103,20 @@ function CodePaneImpl(props: CodePaneProps) {
   };
 
   const handleChange = (code: string) => {
+    setLiveCode(code);
     ref.current.onChange(code);
     if (editorRef.current) reportStatus(editorRef.current);
   };
+
+  const classified = classifyScriptSourceLanguage(liveCode);
+  const language = classified.language === "typescript" ? "typescript" : "javascript";
 
   return (
     <CodeEditor
       id={`editor-${tab.uuid}`}
       className="w-full h-full"
       code={tab.code}
+      language={language}
       diffCode=""
       editable
       onChange={handleChange}
@@ -103,5 +126,8 @@ function CodePaneImpl(props: CodePaneProps) {
 }
 
 // 仅在 uuid 变化时重建，保持各标签 Monaco 实例与撤销历史
-export const CodePane = React.memo(CodePaneImpl, (prev, next) => prev.tab.uuid === next.tab.uuid);
+export const CodePane = React.memo(
+  CodePaneImpl,
+  (prev, next) => prev.tab.uuid === next.tab.uuid && prev.active === next.active
+);
 CodePane.displayName = "CodePane";

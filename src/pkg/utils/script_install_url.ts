@@ -5,7 +5,9 @@ export type ScriptInstallUrlRule = {
   excludedDomains?: string[];
 };
 
-const SCRIPT_FILE = String.raw`\.user(?:\.bg|\.sub)?\.js`;
+// 共用字符类避免扩展名的替代分支使 DNR 正则超过 Chrome 的编译大小限制。
+export const SCRIPT_INSTALL_FILE_EXTENSION_REGEX = String.raw`\.[jt]s`;
+const SCRIPT_FILE = String.raw`\.user(?:\.bg|\.sub)?${SCRIPT_INSTALL_FILE_EXTENSION_REGEX}`;
 // 脚本文件名后面只能是地址结尾、查询参数或锚点，避免把 a.user.json 之类的地址当成脚本
 const FILE_END = "(?:$|[?#])";
 const CODE_HOSTS = ["github.com", "gitlab.com", "gitea.com", "bitbucket.org"];

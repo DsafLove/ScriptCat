@@ -140,7 +140,7 @@ export default class BackupImport {
       {
         index: number;
         key: string;
-        type: "resources" | "requires" | "requiresCss";
+        type: "resources" | "requires" | "requiresCss" | "definitions";
       }
     >();
     files = await this.dealFile(files, async (file) => {
@@ -150,18 +150,28 @@ export default class BackupImport {
         return false;
       }
       const key = name.substring(0, userJsIndex);
-      let type: "resources" | "requires" | "requiresCss" | "" = "";
+      let type: "resources" | "requires" | "requiresCss" | "definitions" | "" = "";
       if (!name.endsWith(".resources.json")) {
         if (!name.endsWith(".requires.json")) {
           if (!name.endsWith(".requires.css.json")) {
-            return false;
+            if (!name.endsWith(".definitions.json")) {
+              return false;
+            }
+            type = "definitions";
+            map.get(key)!.definitions ??= [];
+            resourceFilenameMap.set(name.substring(0, name.length - 17), {
+              index: map.get(key)!.definitions!.length,
+              key,
+              type,
+            });
+          } else {
+            type = "requiresCss";
+            resourceFilenameMap.set(name.substring(0, name.length - 18), {
+              index: map.get(key)!.requiresCss.length,
+              key,
+              type,
+            });
           }
-          type = "requiresCss";
-          resourceFilenameMap.set(name.substring(0, name.length - 18), {
-            index: map.get(key)!.requiresCss.length,
-            key,
-            type,
-          });
         } else {
           type = "requires";
           resourceFilenameMap.set(name.substring(0, name.length - 14), {
@@ -179,7 +189,7 @@ export default class BackupImport {
         });
       }
       const data = <ResourceMeta>await this.getFileContent(file, true);
-      map.get(key)![type].push({
+      map.get(key)![type]!.push({
         meta: data,
       } as never as ResourceBackup);
       return true;
@@ -196,7 +206,7 @@ export default class BackupImport {
       if (info === undefined) {
         return false;
       }
-      const resource = map.get(info.key)![info.type][info.index];
+      const resource = map.get(info.key)![info.type]![info.index];
       resource.base64 = await blobToBase64(await this.getFileContent(file, false, "blob"));
       if (resource.meta) {
         // 存在meta
