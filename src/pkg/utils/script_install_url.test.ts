@@ -10,6 +10,9 @@ describe("matchScriptInstallUrl 判断页面导航是否为脚本安装链接", 
     ["https://e.com/bg.user.bg.js", "https://e.com/bg.user.bg.js"],
     ["https://e.com/sub.user.sub.js", "https://e.com/sub.user.sub.js"],
     ["https://e.com/UPPER.USER.JS", "https://e.com/UPPER.USER.JS"],
+    ["https://e.com/demo.user.ts?v=2", "https://e.com/demo.user.ts"],
+    ["https://e.com/bg.user.bg.ts", "https://e.com/bg.user.bg.ts"],
+    ["https://e.com/sub.user.sub.ts", "https://e.com/sub.user.sub.ts"],
   ])("普通站点的脚本链接 %s", (url, expected) => {
     expect(match(url)).toBe(expected);
   });
@@ -38,6 +41,12 @@ describe("matchScriptInstallUrl 判断页面导航是否为脚本安装链接", 
     ["https://gitlab.com/u/r/-/raw/main/a.user.js", "https://gitlab.com/u/r/-/raw/main/a.user.js"],
     ["https://gitea.com/u/r/raw/branch/main/a.user.js", "https://gitea.com/u/r/raw/branch/main/a.user.js"],
     ["https://bitbucket.org/u/r/raw/main/a.user.js", "https://bitbucket.org/u/r/raw/main/a.user.js"],
+    ["https://github.com/u/r/raw/main/a.user.ts", "https://github.com/u/r/raw/main/a.user.ts"],
+    [
+      "https://github.com/u/r/releases/latest/download/a.user.ts",
+      "https://github.com/u/r/releases/latest/download/a.user.ts",
+    ],
+    ["https://gitlab.com/u/r/-/raw/main/a.user.ts", "https://gitlab.com/u/r/-/raw/main/a.user.ts"],
   ])("代码托管站点的原始文件与发布附件：%s", (url, expected) => {
     expect(match(url)).toBe(expected);
   });
@@ -50,12 +59,15 @@ describe("matchScriptInstallUrl 判断页面导航是否为脚本安装链接", 
     );
   });
 
-  it.each(["https://e.com/a.js", "https://e.com/user.js", "https://e.com/a.user.json", "https://e.com/?q=a.user.js"])(
-    "不是脚本安装链接：%s",
-    (url) => {
-      expect(match(url)).toBeUndefined();
-    }
-  );
+  it.each([
+    "https://e.com/a.js",
+    "https://e.com/user.js",
+    "https://e.com/a.user.json",
+    "https://e.com/a.user.tsx",
+    "https://e.com/?q=a.user.js",
+  ])("不是脚本安装链接：%s", (url) => {
+    expect(match(url)).toBeUndefined();
+  });
 
   it("Skill 包只在启用 Agent 时识别", () => {
     expect(match("https://e.com/s.cat.md?x=1", true)).toBe("https://e.com/s.cat.md");

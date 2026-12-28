@@ -17,6 +17,8 @@ export interface CodeEditorHandle {
 type Props = {
   ref?: Ref<CodeEditorHandle>;
   className?: string;
+  /** Monaco 语言模型；脚本编辑器会根据 @language 动态切换，其他调用默认 JavaScript */
+  language?: "javascript" | "typescript";
   diffCode?: string; // 代码加载是异步的：undefined=不确定(不加载)，""=无 diff，有值=diff
   editable?: boolean;
   id: string;
@@ -43,6 +45,8 @@ type TFormattedMarker = {
   severity: number;
 } & Record<string, any>;
 
+let nextLintSession = 0;
+
 function toMonacoEditorPreferenceOptions(
   preferences: Awaited<ReturnType<typeof systemConfig.getEditorPreferences>> | undefined
 ) {
@@ -55,7 +59,18 @@ function toMonacoEditorPreferenceOptions(
   } satisfies editor.IEditorOptions;
 }
 
-function CodeEditor({ id, className, code, diffCode, editable, onChange, onEditorMount, onReady, ref }: Props) {
+function CodeEditor({
+  id,
+  className,
+  code,
+  language = "javascript",
+  diffCode,
+  editable,
+  onChange,
+  onEditorMount,
+  onReady,
+  ref,
+}: Props) {
   const [monacoEditor, setEditor] = useState<editor.IStandaloneCodeEditor>();
   const editorInstanceRef = useRef<editor.IStandaloneCodeEditor | editor.IStandaloneDiffEditor | undefined>(undefined);
   // 普通 editor 与 diff editor 都会置位，供主题切换 effect 判断实例是否就绪
@@ -70,11 +85,13 @@ function CodeEditor({ id, className, code, diffCode, editable, onChange, onEdito
   const onChangeRef = useRef(onChange);
   const onEditorMountRef = useRef(onEditorMount);
   const onReadyRef = useRef(onReady);
+  const languageRef = useRef(language);
   // ref 赋值须在创建 effect 之前，确保 mount 时创建 effect 同步读到最新 onEditorMount
   useEffect(() => {
     onChangeRef.current = onChange;
     onEditorMountRef.current = onEditorMount;
     onReadyRef.current = onReady;
+    languageRef.current = language;
   });
 
   const divRef = useRef<HTMLDivElement>(null);
@@ -196,8 +213,8 @@ function CodeEditor({ id, className, code, diffCode, editable, onChange, onEdito
           ...commonEditorOptions,
         });
         // standalone model 不随 editor.dispose 自动清理，需手动跟踪并在 cleanup 释放
-        originalModel = editor.createModel(diffCode, "javascript");
-        modifiedModel = editor.createModel(code, "javascript");
+        originalModel = editor.createModel(diffCode, languageRef.current);
+        modifiedModel = editor.createModel(code, languageRef.current);
         edit.setModel({
           original: originalModel,
           modified: modifiedModel,
@@ -207,7 +224,7 @@ function CodeEditor({ id, className, code, diffCode, editable, onChange, onEdito
         onReadyRef.current?.();
       } else {
         const standaloneEdit = editor.create(container, {
-          language: "javascript",
+          language: languageRef.current,
           theme: initialTheme,
           readOnly: !editable,
           ...commonEditorOptions,
@@ -253,6 +270,21 @@ function CodeEditor({ id, className, code, diffCode, editable, onChange, onEdito
   }, [resolvedTheme, id, code, diffCode, editable]);
 
   useEffect(() => {
+    if (!editorInstanceRef.current) return;
+    const instance = editorInstanceRef.current;
+    if ("getModifiedEditor" in instance) {
+      const diffEditor = instance as editor.IStandaloneDiffEditor;
+      const original = diffEditor.getOriginalEditor().getModel();
+      const modified = diffEditor.getModifiedEditor().getModel();
+      if (original) editor.setModelLanguage(original, language);
+      if (modified) editor.setModelLanguage(modified, language);
+    } else {
+      const model = instance.getModel();
+      if (model) editor.setModelLanguage(model, language);
+    }
+  }, [language]);
+
+  useEffect(() => {
     return systemConfig.watch("editor_preferences", (preferences) => {
       editorInstanceRef.current?.updateOptions(toMonacoEditorPreferenceOptions(preferences));
     });
@@ -260,11 +292,13 @@ function CodeEditor({ id, className, code, diffCode, editable, onChange, onEdito
 
   // ESLint 即时检查逻辑
   useEffect(() => {
-    if (!enableEslint || !monacoEditor) return;
+    if (!enableEslint || language !== "javascript" || !monacoEditor) return;
 
     const model = monacoEditor.getModel();
     if (!model) return;
 
+    let active = true;
+    const lintId = `${id}:${++nextLintSession}`;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     const lint = () => {
@@ -273,7 +307,7 @@ function CodeEditor({ id, className, code, diffCode, editable, onChange, onEdito
         timer = null;
         LinterWorkerController.sendLinterMessage({
           code: model.getValue(),
-          id,
+          id: lintId,
           config: JSON.parse(eslintConfig),
         });
       }, 500);
@@ -304,7 +338,7 @@ function CodeEditor({ id, className, code, diffCode, editable, onChange, onEdito
     };
 
     const messageHandler = (message: any) => {
-      if (id !== message.id) return;
+      if (!active || lintId !== message.id) return;
       editor.setModelMarkers(model, "ESLint", message.markers);
 
       const eslintFixMap = (window.MonacoEnvironment as any)?.eslintFixMap;
@@ -329,18 +363,23 @@ function CodeEditor({ id, className, code, diffCode, editable, onChange, onEdito
     LinterWorkerController.hookAddListener("message", messageHandler);
 
     return () => {
+      active = false;
       if (timer) {
         clearTimeout(timer);
         timer = null;
       }
       changeListener.dispose();
+      if (editorInstanceRef.current === monacoEditor) {
+        editor.setModelMarkers(model, "ESLint", []);
+        showGlyphIcons([]);
+      }
       const eslintFixMap = (window.MonacoEnvironment as any)?.eslintFixMap;
       if (eslintFixMap) {
         clearModelEslintFixes(eslintFixMap, model);
       }
       LinterWorkerController.hookRemoveListener("message", messageHandler);
     };
-  }, [monacoEditor, enableEslint, eslintConfig, id]);
+  }, [monacoEditor, enableEslint, eslintConfig, id, language]);
 
   return <div id={id} className={className} ref={divRef} />;
 }

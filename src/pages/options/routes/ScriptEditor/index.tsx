@@ -9,6 +9,7 @@ import { i18nName } from "@App/locales/locales";
 import { prepareScriptByCode } from "@App/pkg/utils/script";
 import { getStorageName, makeBlobURL } from "@App/pkg/utils/utils";
 import { isModShortcut } from "@App/pkg/utils/shortcut";
+import { classifyScriptSourceLanguage } from "@App/pkg/utils/script_language";
 import { runtimeClient, scriptClient } from "@App/pages/store/features/script";
 import { useScriptDataManagement } from "@App/pages/options/routes/ScriptList/hooks";
 import { notifyMovedToTrash } from "@App/pages/options/routes/ScriptList/notifyMovedToTrash";
@@ -381,14 +382,15 @@ export default function ScriptEditor() {
 
   const doSaveAs = useCallback(
     (script: Script, e: editor.ICodeEditor) => {
+      const code = e.getValue();
       chrome.downloads.download(
         {
           url: makeBlobURL({
-            blob: new Blob([e.getValue()], { type: "text/javascript" }),
+            blob: new Blob([code], { type: "text/javascript" }),
             persistence: false,
           }) as string,
           saveAs: true,
-          filename: `${script.name}.user.js`,
+          filename: `${script.name}.user.${classifyScriptSourceLanguage(code).language === "typescript" ? "ts" : "js"}`,
         },
         () => {
           if (chrome.runtime.lastError) {
@@ -584,6 +586,7 @@ export default function ScriptEditor() {
           >
             <CodePane
               tab={tab}
+              active={tab.uuid === state.activeUuid && subView === "code"}
               getScript={() => stateRef.current.tabs.find((x) => x.uuid === tab.uuid)?.script ?? tab.script}
               onChange={(code) => dispatch({ type: "markChanged", uuid: tab.uuid, code })}
               onSave={doSave}

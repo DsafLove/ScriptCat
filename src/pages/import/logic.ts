@@ -102,9 +102,14 @@ export function countValues(storage?: ValueStorage): number {
   return storage?.data ? Object.keys(storage.data).length : 0;
 }
 
-/** 备份是否含 requires / resources / requiresCss 资源 */
+/** 备份是否含可导入的 require / resource / definition 资源 */
 export function hasResources(data: ScriptBackupData): boolean {
-  return (data.requires?.length ?? 0) > 0 || (data.resources?.length ?? 0) > 0 || (data.requiresCss?.length ?? 0) > 0;
+  return (
+    (data.requires?.length ?? 0) > 0 ||
+    (data.resources?.length ?? 0) > 0 ||
+    (data.requiresCss?.length ?? 0) > 0 ||
+    (data.definitions?.length ?? 0) > 0
+  );
 }
 
 export function toScriptImportItem(data: ScriptData, index: number): ScriptImportItem {

@@ -94,7 +94,7 @@ export type ValueStore = { [key: string]: any };
 
 export type ScriptResource = { [key: string]: { base64?: string } & Omit<Resource, "base64"> };
 
-export type ScriptResourceByType = Record<ResourceType, ScriptResource>;
+export type ScriptResourceByType = Record<Exclude<ResourceType, "definition">, ScriptResource>;
 
 export type PageScriptResource = Record<string, { base64?: string; content: string; contentType: string }>;
 

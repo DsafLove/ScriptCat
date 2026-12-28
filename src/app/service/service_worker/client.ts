@@ -3,6 +3,7 @@ import {
   RESOURCE_LIST_PAGE_SIZE,
   type ResourceChunk,
   type ResourceChunkRequest,
+  type ResourceDefinitionLibrary,
   type ResourceListPage,
 } from "@App/app/repo/resource";
 import { type Subscribe } from "@App/app/repo/subscribe";
@@ -311,6 +312,10 @@ export class ResourceClient extends Client {
     return this.doThrow("getScriptResources", { script, offset, limit });
   }
 
+  getScriptDefinitionLibraries(uuid: string | undefined, definitions: string[]): Promise<ResourceDefinitionLibrary[]> {
+    return this.doThrow("getScriptDefinitionLibraries", { uuid, definitions });
+  }
+
   getResourceChunk(params: ResourceChunkRequest): Promise<ResourceChunk> {
     return this.doThrow("getResourceChunk", params);
   }
@@ -482,9 +487,10 @@ export class SynchronizeClient extends Client {
     uuid: string | undefined,
     requires: ResourceBackup[],
     resources: ResourceBackup[],
-    requiresCss: ResourceBackup[]
+    requiresCss: ResourceBackup[],
+    definitions: ResourceBackup[] = []
   ): Promise<string[] | undefined> {
-    return this.do("importResources", { uuid, requires, resources, requiresCss });
+    return this.do("importResources", { uuid, requires, resources, requiresCss, definitions });
   }
 
   restoreConfigBundle(bundle: ConfigBundle): Promise<void> {

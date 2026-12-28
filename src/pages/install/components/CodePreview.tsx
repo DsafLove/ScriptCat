@@ -1,10 +1,16 @@
-import { useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { CodeXml, Copy, Check, ChevronDown, ChevronRight, Maximize2 } from "lucide-react";
+import { languages } from "monaco-editor";
 import CodeEditor, { type CodeEditorHandle } from "@App/pages/components/CodeEditor";
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@App/pages/components/ui/dialog";
 import { Skeleton } from "@App/pages/components/ui/skeleton";
+import { notify } from "@App/pages/components/ui/toast";
+import { resourceClient } from "@App/pages/store/features/script";
+import { useRemoteDefinitionLibraries } from "@App/pages/components/CodeEditor/useRemoteDefinitionLibraries";
 import { cn } from "@App/pkg/utils/cn";
+import { classifyScriptSourceLanguage } from "@App/pkg/utils/script_language";
+import { parseMetadata } from "@App/pkg/utils/script_metadata";
 
 /** 代码形态的骨架：缩进与行宽错落，读起来像代码而不是一堆灰条 */
 const CODE_SKELETON_LINES = [
@@ -16,6 +22,7 @@ const CODE_SKELETON_LINES = [
   "w-[52%]",
   "ml-4 w-[62%]",
 ];
+const definitionDefaults = [languages.typescript.javascriptDefaults, languages.typescript.typescriptDefaults];
 
 export interface CodePreviewHandle {
   /** 展开代码卡并滚动到指定行 */
@@ -27,24 +34,26 @@ export interface CodePreviewProps {
   code: string;
   /** 更新态的旧版本代码;与 code 不同则触发内联 diff,全新安装为 undefined */
   oldCode?: string;
-  language?: string;
   diffStat?: { added: number; removed: number };
   defaultCollapsed?: boolean;
 }
 
-export function CodePreview({
-  ref,
-  code,
-  oldCode,
-  language = "JavaScript",
-  diffStat,
-  defaultCollapsed = false,
-}: CodePreviewProps) {
+export function CodePreview({ ref, code, oldCode, diffStat, defaultCollapsed = false }: CodePreviewProps) {
   const { t } = useTranslation(["install", "common", "editor"]);
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [copied, setCopied] = useState(false);
   const [editorReady, setEditorReady] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const definitionError = useRemoteDefinitionLibraries(
+    undefined,
+    parseMetadata(code)?.definition ?? [],
+    resourceClient,
+    definitionDefaults,
+    !collapsed || fullscreen
+  );
+  useEffect(() => {
+    if (definitionError) notify.error(`${t("script:operation_failed")}: ${definitionError.message}`);
+  }, [definitionError, t]);
   const editorRef = useRef<CodeEditorHandle>(null);
   const sectionRef = useRef<HTMLElement>(null);
   // 折叠态下编辑器实例尚未创建，跳转请求先排队，等 onReady 再补上定位
@@ -74,6 +83,9 @@ export function CodePreview({
   };
 
   const lineCount = useMemo(() => code.split("\n").length, [code]);
+  const classifiedLanguage = classifyScriptSourceLanguage(code);
+  const editorLanguage = classifiedLanguage.language === "typescript" ? "typescript" : "javascript";
+  const languageLabel = editorLanguage === "typescript" ? "TypeScript" : "JavaScript";
   // diffCode 语义:""=无 diff(普通只读预览),有值=内联 diff;切勿传 undefined(表示不加载)
   const diffCode = oldCode && oldCode !== code ? oldCode : "";
 
@@ -93,6 +105,7 @@ export function CodePreview({
       ref={editorRef}
       id={id}
       code={code}
+      language={editorLanguage}
       diffCode={diffCode}
       editable={false}
       onReady={handleReady}
@@ -123,7 +136,7 @@ export function CodePreview({
           <span className="shrink-0 whitespace-nowrap text-sm font-semibold text-foreground">{t("editor:code")}</span>
           {/* 窄屏放不下整行：语言标签信息量最低，让位给行数与操作按钮 */}
           <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium text-fg-secondary max-md:hidden">
-            {language}
+            {languageLabel}
           </span>
           <span className="min-w-0 truncate text-xs text-muted-foreground">
             {t("install:code_lines", { count: lineCount })}
@@ -184,7 +197,7 @@ export function CodePreview({
             <CodeXml aria-hidden="true" className="size-4 shrink-0 text-fg-secondary" />
             <DialogTitle className="shrink-0 whitespace-nowrap text-sm font-semibold">{t("editor:code")}</DialogTitle>
             <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium text-fg-secondary max-md:hidden">
-              {language}
+              {languageLabel}
             </span>
             <span className="min-w-0 truncate text-xs text-muted-foreground">
               {t("install:code_lines", { count: lineCount })}

@@ -116,11 +116,14 @@ describe("listenScriptInstallNavigation —— 抢到原标签页就地显示安
       browser.calls.sessionRules.at(-1)!.addRules!.filter((r) => r.id <= INSTALL_REDIRECT_RULE_ID_MAX);
     const guards = () => browser.calls.sessionRules.at(-1)!.addRules!.filter((r) => r.id >= INSTALL_GUARD_RULE_ID_MIN);
 
-    it("为每类脚本链接注册一条重定向到安装页的会话规则，与识别脚本链接的条件同源", () => {
+    it("为每类脚本链接注册重定向到安装页的会话规则，与识别脚本链接的条件同源", () => {
       const rules = registered();
+      const sourceRules = scriptInstallUrlRules({ skill: false });
       expect(
-        rules.map((r) => [r.condition.regexFilter, r.condition.requestDomains, r.condition.excludedRequestDomains])
-      ).toEqual(scriptInstallUrlRules({ skill: false }).map((r) => [r.pattern, r.domains, r.excludedDomains]));
+        rules
+          .slice(0, sourceRules.length)
+          .map((r) => [r.condition.regexFilter, r.condition.requestDomains, r.condition.excludedRequestDomains])
+      ).toEqual(sourceRules.map((r) => [r.pattern, r.domains, r.excludedDomains]));
       for (const rule of rules) {
         expect(rule.id).toBeGreaterThanOrEqual(INSTALL_REDIRECT_RULE_ID_MIN);
         expect(rule.id).toBeLessThanOrEqual(INSTALL_REDIRECT_RULE_ID_MAX);
@@ -132,15 +135,15 @@ describe("listenScriptInstallNavigation —— 抢到原标签页就地显示安
         expect(rule.condition.regexFilter).not.toMatch(/\(\?<?[=!]/);
       }
       expect(browser.calls.sessionRules.at(-1)!.removeRuleIds).toEqual(
-        browser.calls.sessionRules.at(-1)!.addRules!.map((r) => r.id)
+        expect.arrayContaining(browser.calls.sessionRules.at(-1)!.addRules!.map((r) => r.id))
       );
     });
 
-    it("每条重定向配一条请求阶段的放行守卫，用户网络规则的 block 拦不下安装（与主干一致）", () => {
+    it("每类脚本链接配请求阶段的放行守卫，用户网络规则的 block 拦不下安装（与主干一致）", () => {
       const rules = registered();
       const allow = guards();
       expect(allow.map((r) => r.id)).toEqual(
-        rules.map((r) => r.id - INSTALL_REDIRECT_RULE_ID_MIN + INSTALL_GUARD_RULE_ID_MIN)
+        rules.slice(0, allow.length).map((r) => r.id - INSTALL_REDIRECT_RULE_ID_MIN + INSTALL_GUARD_RULE_ID_MIN)
       );
       for (const [i, guard] of allow.entries()) {
         expect(guard.action).toEqual({ type: "allow" });
@@ -158,10 +161,50 @@ describe("listenScriptInstallNavigation —— 抢到原标签页就地显示安
       }
     });
 
+    it("只对 TypeScript 文件接受 TypeScript 专有的响应类型", () => {
+      const redirects = registered();
+      const matches = (url: string, mime: string) => {
+        const host = new URL(url).hostname;
+        const inDomains = (domains: string[]) =>
+          domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
+        return redirects.some(
+          ({ condition }) =>
+            (!condition.requestDomains || inDomains(condition.requestDomains)) &&
+            (!condition.excludedRequestDomains || !inDomains(condition.excludedRequestDomains)) &&
+            new RegExp(condition.regexFilter!, "i").test(url) &&
+            condition.responseHeaders?.[0].values?.some((value) => mime.startsWith(value.replace(/\*$/, "")))
+        );
+      };
+      for (const mime of [
+        "text/typescript",
+        "application/typescript",
+        "application/x-typescript",
+        "video/mp2t",
+        "text/vnd.trolltech.linguist",
+      ]) {
+        expect(matches("https://example.com/a.user.ts", mime)).toBe(true);
+        expect(matches("https://example.com/a.user.js", mime)).toBe(false);
+      }
+      expect(matches("https://example.com/a.user.ts", "text/plain")).toBe(true);
+      expect(matches("https://example.com/a.user.js", "text/plain")).toBe(true);
+      expect(matches("https://example.com/a.user.ts", "application/octet-stream")).toBe(true);
+      expect(matches("https://example.com/a.user.js", "application/octet-stream")).toBe(true);
+      expect(matches("https://example.com/a.user.ts", "video/mp4")).toBe(false);
+      expect(matches("https://github.com/u/r/releases/latest/download/a.user.ts", "application/typescript")).toBe(true);
+      expect(
+        matches(
+          "https://objects.githubusercontent.com/a?filename=a.user.ts&response-content-type=application%2Foctet-stream",
+          "video/mp2t"
+        )
+      ).toBe(true);
+    });
+
     it("浏览器不支持响应头条件时退回请求阶段规则", () => {
       browser.restore();
       browser = installFakeBrowser();
       listen(false);
+      expect(browser.calls.sessionRules.at(-1)!.removeRuleIds).toContain(INSTALL_REDIRECT_RULE_ID_MAX);
+      expect(registered()).toHaveLength(scriptInstallUrlRules({ skill: false }).length);
       for (const rule of registered()) {
         expect(rule.condition.responseHeaders).toBeUndefined();
       }

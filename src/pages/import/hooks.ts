@@ -266,7 +266,13 @@ export function useImport(): ImportView {
             if (hasResources(d)) {
               // 资源逐项导入，单个资源失败不影响脚本本体已安装；失败清单逐项回显而非只落后台 log(#1150)
               failedResources =
-                (await synchronizeClient.importResources(s.uuid, d.requires, d.resources, d.requiresCss)) || [];
+                (await synchronizeClient.importResources(
+                  s.uuid,
+                  d.requires,
+                  d.resources,
+                  d.requiresCss,
+                  d.definitions || []
+                )) || [];
             }
             const entries = Object.entries(d.storage?.data || {});
             if (entries.length > 0) {

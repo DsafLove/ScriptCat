@@ -1,9 +1,18 @@
 import { createRef, type ComponentRef } from "react";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { render, cleanup, act, waitFor } from "@testing-library/react";
+import { systemConfig } from "@App/pages/store/global";
+import { DEFAULT_EDITOR_PREFERENCES } from "@App/pkg/config/config";
 
 // 用 hoisted 持有可在测试内变更的主题与 monaco 桩，供被提升的 vi.mock 工厂引用
 const h = vi.hoisted(() => {
+  const model = {
+    dispose: vi.fn(),
+    onDidChangeContent: () => ({ dispose: vi.fn() }),
+    getValue: () => "",
+    getLineMaxColumn: (lineNumber: number) => lineNumber,
+    getAllDecorations: () => [{ id: "eslint-glyph", options: { glyphMarginClassName: "icon-error" } }],
+  };
   const makeEditor = () => ({
     revealLineInCenter: vi.fn(),
     setSelection: vi.fn(),
@@ -11,7 +20,7 @@ const h = vi.hoisted(() => {
     setValue: vi.fn(),
     updateOptions: vi.fn(),
     getValue: () => "",
-    getModel: () => null,
+    getModel: () => model,
     dispose: vi.fn(),
     onDidChangeContent: () => ({ dispose: vi.fn() }),
     removeDecorations: vi.fn(),
@@ -27,13 +36,23 @@ const h = vi.hoisted(() => {
       wordWrap: true,
     },
     watchCallbacks: [] as Array<(value: any) => void>,
+    enableEslint: false,
+    lintListener: undefined as ((message: unknown) => void) | undefined,
     setTheme: vi.fn(),
+    setModelLanguage: vi.fn(),
+    setModelMarkers: vi.fn(),
+    sendLinterMessage: vi.fn((_data: { id: string }) => {}),
     createDiffEditor: vi.fn((_container?: unknown, _options?: any) => {
       const modified = makeEditor();
-      return { ...makeEditor(), getModifiedEditor: () => modified, __modified: modified };
+      return {
+        ...makeEditor(),
+        getOriginalEditor: () => modified,
+        getModifiedEditor: () => modified,
+        __modified: modified,
+      };
     }),
     create: vi.fn((_container?: unknown, _options?: any) => makeEditor()),
-    createModel: vi.fn(() => ({
+    createModel: vi.fn((_value?: string, _language?: string) => ({
       dispose: vi.fn(),
       onDidChangeContent: () => ({ dispose: vi.fn() }),
       getValue: () => "",
@@ -47,7 +66,8 @@ vi.mock("monaco-editor", () => ({
     createDiffEditor: h.createDiffEditor,
     createModel: h.createModel,
     setTheme: h.setTheme,
-    setModelMarkers: vi.fn(),
+    setModelLanguage: h.setModelLanguage,
+    setModelMarkers: h.setModelMarkers,
   },
   Range: class {
     constructor(
@@ -61,7 +81,13 @@ vi.mock("monaco-editor", () => ({
 vi.mock("./theme", () => ({ resolveMonacoTheme: (t: string) => t }));
 vi.mock("@App/pkg/utils/monaco-editor", () => ({
   registerEditor: vi.fn(),
-  LinterWorkerController: { sendLinterMessage: vi.fn(), hookAddListener: vi.fn(), hookRemoveListener: vi.fn() },
+  LinterWorkerController: {
+    sendLinterMessage: h.sendLinterMessage,
+    hookAddListener: vi.fn((_event: string, listener: (message: unknown) => void) => {
+      h.lintListener = listener;
+    }),
+    hookRemoveListener: vi.fn(),
+  },
 }));
 vi.mock("@App/pkg/utils/monaco-editor/eslintFixCache", () => ({
   clearModelEslintFixes: vi.fn(),
@@ -70,7 +96,7 @@ vi.mock("@App/pkg/utils/monaco-editor/eslintFixCache", () => ({
 vi.mock("@App/pages/store/global", () => ({
   systemConfig: {
     getEslintConfig: async () => "{}",
-    getEnableEslint: async () => false,
+    getEnableEslint: async () => h.enableEslint,
     getEditorPreferences: async () => ({ ...h.editorPreferences }),
     watch: vi.fn((_key: string, callback: (value: any) => void) => {
       h.watchCallbacks.push(callback);
@@ -98,9 +124,97 @@ afterEach(() => {
     wordWrap: true,
   };
   h.watchCallbacks.length = 0;
+  h.enableEslint = false;
+  h.lintListener = undefined;
+  vi.useRealTimers();
 });
 
 describe("CodeEditor 可访问性与主题", () => {
+  it("默认使用 javascript，显式 language=typescript 时应切换编辑器模型语言", async () => {
+    const { rerender } = render(
+      <CodeEditor id="ed-language" code="const a = 1;" diffCode="" editable language="javascript" />
+    );
+    await waitFor(() => expect(h.create).toHaveBeenCalled());
+    expect(h.create.mock.calls[0][1]).toMatchObject({ language: "javascript" });
+
+    h.create.mockClear();
+    h.setModelLanguage.mockClear();
+    rerender(<CodeEditor id="ed-language" code="const a = 1;" diffCode="" editable language="typescript" />);
+    await waitFor(() => expect(h.setModelLanguage).toHaveBeenCalledWith(expect.anything(), "typescript"));
+  });
+
+  it("未传 language 时保持 javascript 默认值", async () => {
+    await act(async () => {
+      render(<CodeEditor id="ed-language-default" code="const a = 1;" diffCode="" editable />);
+    });
+    await waitFor(() => expect(h.create).toHaveBeenCalled());
+    expect(h.create.mock.calls[0][1]).toMatchObject({ language: "javascript" });
+  });
+
+  it("diff 编辑器的新旧模型应使用当前显式 language", async () => {
+    await act(async () => {
+      render(
+        <CodeEditor
+          id="ed-diff-language"
+          code="const value: number = 1;"
+          diffCode="const value = 1;"
+          language="typescript"
+        />
+      );
+    });
+
+    await waitFor(() => expect(h.createModel).toHaveBeenCalledTimes(2));
+    expect(h.createModel.mock.calls.map((call) => call[1])).toEqual(["typescript", "typescript"]);
+  });
+
+  it("编辑器加载期间更改语言时应按最新语言创建模型", async () => {
+    let resolvePreferences!: (value: typeof DEFAULT_EDITOR_PREFERENCES) => void;
+    vi.spyOn(systemConfig, "getEditorPreferences").mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolvePreferences = resolve;
+      }) as ReturnType<typeof systemConfig.getEditorPreferences>
+    );
+    const { rerender } = render(<CodeEditor id="ed-pending" code="const a = 1;" diffCode="" />);
+    rerender(<CodeEditor id="ed-pending" code="const a = 1;" diffCode="" language="typescript" />);
+    await act(async () => resolvePreferences(DEFAULT_EDITOR_PREFERENCES));
+    expect(h.create.mock.calls[0][1]).toMatchObject({ language: "typescript" });
+  });
+
+  it("diff 编辑器加载期间更改语言时应按最新语言创建两个模型", async () => {
+    let resolvePreferences!: (value: typeof DEFAULT_EDITOR_PREFERENCES) => void;
+    vi.spyOn(systemConfig, "getEditorPreferences").mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolvePreferences = resolve;
+      }) as ReturnType<typeof systemConfig.getEditorPreferences>
+    );
+    const { rerender } = render(<CodeEditor id="ed-pending-diff" code="new" diffCode="old" />);
+    rerender(<CodeEditor id="ed-pending-diff" code="new" diffCode="old" language="typescript" />);
+    await act(async () => resolvePreferences(DEFAULT_EDITOR_PREFERENCES));
+    expect(h.createModel.mock.calls.map((call) => call[1])).toEqual(["typescript", "typescript"]);
+  });
+
+  it("切换为 TypeScript 时清除旧 ESLint 诊断并忽略已排队的结果", async () => {
+    vi.useFakeTimers();
+    h.enableEslint = true;
+    let rerender!: ReturnType<typeof render>["rerender"];
+    await act(async () => {
+      rerender = render(<CodeEditor id="ed-lint" code="const a = 1;" diffCode="" />).rerender;
+    });
+    expect(h.lintListener).toBeDefined();
+    act(() => vi.advanceTimersByTime(500));
+    const previousMessage = h.sendLinterMessage.mock.calls[0][0];
+    const pendingResult = h.lintListener!;
+    const instance = h.create.mock.results[0].value;
+    h.setModelMarkers.mockClear();
+    rerender(<CodeEditor id="ed-lint" code="const a = 1;" diffCode="" language="typescript" />);
+    expect(h.setModelMarkers).toHaveBeenCalledWith(instance.getModel(), "ESLint", []);
+    expect(instance.removeDecorations).toHaveBeenCalledWith(["eslint-glyph"]);
+    h.setModelMarkers.mockClear();
+    act(() => pendingResult({ id: previousMessage.id, markers: [] }));
+    rerender(<CodeEditor id="ed-lint" code="const a = 1;" diffCode="" language="javascript" />);
+    act(() => h.lintListener?.({ id: previousMessage.id, markers: [] }));
+    expect(h.setModelMarkers).not.toHaveBeenCalled();
+  });
   it("应通过 ref 暴露当前普通编辑器实例", async () => {
     const ref = createRef<ComponentRef<typeof CodeEditor>>();
 

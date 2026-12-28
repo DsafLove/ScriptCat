@@ -2,7 +2,13 @@ import { type URLRuleEntry } from "@App/pkg/utils/url_matcher";
 import { deletesStorage, loadCache, Repo } from "./repo";
 import { v5 as uuidv5 } from "uuid";
 
-export type ResourceType = "require" | "require-css" | "resource";
+export type ResourceType = "require" | "require-css" | "resource" | "definition";
+export type RuntimeResourceType = Exclude<ResourceType, "definition">;
+
+export interface ResourceDefinitionLibrary {
+  url: string;
+  content: string;
+}
 
 export interface Resource {
   url: string; // key
@@ -19,7 +25,7 @@ export interface Resource {
 export interface ResourceListItem {
   key: string;
   url: string;
-  type: ResourceType;
+  type: RuntimeResourceType;
   contentType: string;
   byteSize: number;
 }
@@ -96,8 +102,8 @@ export type CompiledResource = {
 export const ResourceNamespace = "76f45084-91b1-42c1-8be8-cbcc54b171f0";
 
 export class ResourceDAO extends Repo<Resource> {
-  constructor() {
-    super("resource");
+  constructor(prefix = "resource") {
+    super(prefix);
   }
 
   protected joinKey(key: string) {
@@ -109,8 +115,8 @@ export class ResourceDAO extends Repo<Resource> {
   }
 }
 
-// CompiledResource结构或 matches、runAt 计算规则变更时，建议修改 CompiledResourceNamespace 以删除旧Cache
-export const CompiledResourceNamespace = "7e923225-d90b-4073-8ab5-4f8473c4a0ca";
+// CompiledResource结构、matches、runAt 或运行时编译输出变化时，更新命名空间以注销旧注册并从源码重建。
+export const CompiledResourceNamespace = "ad9314b9-f66b-498e-9bb6-de1ce9684aa1";
 
 export class CompiledResourceDAO extends Repo<CompiledResource> {
   constructor() {

@@ -35,6 +35,17 @@ Key points:
 - `.call(this)` preserves `this` because `chrome.userScripts` invokes the function free-standing (an arrow
   function would capture the wrong `this`).
 
+### TypeScript userscripts and editor declarations
+
+`@language typescript` opts a userscript into TypeScript syntax transpilation; a `.user.ts` filename alone does
+not. The authored source remains stored unchanged, and the Service Worker transpiles opted-in code to JavaScript
+before constructing the execution wrapper. Scripts without this metadata keep the JavaScript path. Transpilation
+removes TypeScript syntax only: it does not perform install-time semantic type-checking, resolve npm packages, or
+provide a runtime module loader.
+
+`@definition <url>` supplies a remote `.d.ts` library to the editor's language service. It is editor-only: it is
+not concatenated as `@require` code, exposed through runtime resource APIs, or included in page-load resources.
+
 ### Path A — Page scripts → `chrome.userScripts`
 
 Normal userscripts run in the page. The SW builds a `RegisteredUserScript` from the script's `@match`/`@include`

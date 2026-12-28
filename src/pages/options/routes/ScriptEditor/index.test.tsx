@@ -91,11 +91,13 @@ vi.mock("./tabs/CodePane", async () => {
     CodePane: function CodePaneMock({
       onChange,
       onSave,
+      onSaveAs,
       onMount,
       tab,
     }: {
       onChange: (code: string) => void;
       onSave: (script: Script, editor: { getValue: () => string }) => void;
+      onSaveAs: (script: Script, editor: { getValue: () => string }) => void;
       onMount: (editor: { getValue: () => string }) => void;
       tab: { script: Script };
     }) {
@@ -112,6 +114,16 @@ vi.mock("./tabs/CodePane", async () => {
           <button data-testid="change" onClick={() => change("changed code")} />
           <button data-testid="change-again" onClick={() => change("changed again")} />
           <button data-testid="save" onClick={() => onSave(tab.script, fakeEditor)} />
+          <button
+            data-testid="save-as-ts"
+            onClick={() =>
+              onSaveAs(tab.script, {
+                getValue: () =>
+                  "// ==UserScript==\n// @name Test\n// @version 1\n// @language typescript\n// ==/UserScript==",
+              })
+            }
+          />
+          <button data-testid="save-as-js" onClick={() => onSaveAs(tab.script, { getValue: () => "const x = 1;" })} />
         </>
       );
     },
@@ -212,6 +224,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
   scriptData.loadingList = false;
   scriptData.scriptListError = undefined;
@@ -223,6 +236,26 @@ const renderEditor = () => {
   });
   return render(<RouterProvider router={router} />);
 };
+
+describe("ScriptEditor 另存为", () => {
+  it("另存为根据当前源码的语言选择文件扩展名", async () => {
+    const download = vi.spyOn(chrome.downloads, "download").mockImplementation(() => undefined);
+    renderEditor();
+    fireEvent.click(await screen.findByTestId("save-as-ts"));
+    fireEvent.click(screen.getByTestId("save-as-js"));
+
+    expect(download).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ filename: "脚本A.user.ts" }),
+      expect.anything()
+    );
+    expect(download).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ filename: "脚本A.user.js" }),
+      expect.anything()
+    );
+  });
+});
 
 describe("ScriptEditor 延迟面板缓存", () => {
   it("保存成功后应使当前脚本的资源、设置与储存缓存失效", async () => {

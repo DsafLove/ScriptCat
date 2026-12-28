@@ -61,13 +61,14 @@ export default class BackupExport {
       ...this.writeResource(filename, script.resources, "resources", fileOpts),
       ...this.writeResource(filename, script.requires, "requires", fileOpts),
       ...this.writeResource(filename, script.requiresCss, "requires.css", fileOpts),
+      ...this.writeResource(filename, script.definitions || [], "definitions", fileOpts),
     ];
   }
 
   writeResource(
     filename: string,
     resources: ResourceBackup[],
-    type: "resources" | "requires" | "requires.css",
+    type: "resources" | "requires" | "requires.css" | "definitions",
     fileOpts: FileCreateOptions
   ): Promise<void>[] {
     return resources.flatMap((item) => {

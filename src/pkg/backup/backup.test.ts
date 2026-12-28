@@ -70,6 +70,18 @@ describe.concurrent("backup", () => {
               source: "hello world",
             },
           ],
+          definitions: [
+            {
+              meta: {
+                name: "types.d.ts",
+                url: "https://example.com/types.d.ts",
+                ts: ts0,
+                mimetype: "text/typescript",
+              },
+              base64: "data:text/typescript;base64,ZGVjbGFyZSBjb25zdCB0eXBlZDogc3RyaW5nOw==",
+              source: "declare const typed: string;",
+            },
+          ],
           storage: {
             ts: ts0 + 1,
             data: {

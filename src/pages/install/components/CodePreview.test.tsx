@@ -3,6 +3,14 @@ import { describe, it, expect, vi, beforeAll, afterEach } from "vitest";
 import { render, screen, cleanup, fireEvent, act, within, waitFor } from "@testing-library/react";
 import { initTestLanguage } from "@Tests/initTestLanguage";
 
+const { useRemoteDefinitionLibraries } = vi.hoisted(() => ({ useRemoteDefinitionLibraries: vi.fn(() => null) }));
+vi.mock("@App/pages/components/CodeEditor/useRemoteDefinitionLibraries", () => ({
+  useRemoteDefinitionLibraries,
+}));
+vi.mock("@App/pages/store/features/script", () => ({ resourceClient: {} }));
+vi.mock("monaco-editor", () => ({
+  languages: { typescript: { javascriptDefaults: {}, typescriptDefaults: {} } },
+}));
 // Monaco 无法在 DOM 测试环境中渲染(需 worker),用轻量桩替换,仅暴露 props 供断言接线
 vi.mock("@App/pages/components/CodeEditor", () => import("@Tests/mocks/CodeEditor.tsx"));
 
@@ -13,9 +21,58 @@ const code = "// line1\nconst a = 1;\nconsole.log(a);";
 
 beforeAll(() => initTestLanguage("zh-CN"));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
 
 describe("CodePreview 代码卡", () => {
+  it("只在预览可见时临时加载声明，关闭预览时释放", () => {
+    const source =
+      "// ==UserScript==\n// @name Test\n// @namespace test\n// @definition https://example.com/types.d.ts\n// ==/UserScript==";
+    render(<CodePreview code={source} defaultCollapsed />);
+
+    expect(useRemoteDefinitionLibraries).toHaveBeenLastCalledWith(
+      undefined,
+      ["https://example.com/types.d.ts"],
+      expect.anything(),
+      expect.any(Array),
+      false
+    );
+    fireEvent.click(screen.getByTestId("code-toggle"));
+    expect(useRemoteDefinitionLibraries).toHaveBeenLastCalledWith(
+      undefined,
+      ["https://example.com/types.d.ts"],
+      expect.anything(),
+      expect.any(Array),
+      true
+    );
+    fireEvent.click(screen.getByTestId("code-toggle"));
+    expect(useRemoteDefinitionLibraries).toHaveBeenLastCalledWith(
+      undefined,
+      ["https://example.com/types.d.ts"],
+      expect.anything(),
+      expect.any(Array),
+      false
+    );
+  });
+
+  it("根据 @language typescript 切换普通、差异和全屏预览的 Monaco 语言", () => {
+    const typescriptCode =
+      "// ==UserScript==\n// @name Example\n// @namespace example\n// @language typescript\n// ==/UserScript==\nconst value: number = 1;";
+    render(<CodePreview code={typescriptCode} oldCode="const value = 1;" />);
+
+    expect(screen.getByText("TypeScript")).toBeInTheDocument();
+    expect(screen.getByTestId("code-body")).toHaveAttribute("data-language", "typescript");
+    expect(screen.getByTestId("code-body")).toHaveAttribute("data-diff", "const value = 1;");
+
+    fireEvent.click(screen.getByTestId("code-fullscreen"));
+    expect(within(screen.getByTestId("code-fullscreen-dialog")).getByTestId("code-body")).toHaveAttribute(
+      "data-language",
+      "typescript"
+    );
+  });
+
   it("渲染语言标签与行数", () => {
     render(<CodePreview code={code} />);
     expect(screen.getByText("JavaScript")).toBeInTheDocument();

@@ -38,7 +38,7 @@ async function pick(types: PickerType[], inputAccept: string): Promise<ImportIte
 }
 
 export function pickScriptFiles(): Promise<ImportItem[]> {
-  return pick([{ description: "JavaScript", accept: { "text/javascript": [".js"] } }], ".js");
+  return pick([{ description: "JavaScript / TypeScript", accept: { "text/javascript": [".js", ".ts"] } }], ".js,.ts");
 }
 
 export function pickSkillZip(): Promise<ImportItem[]> {

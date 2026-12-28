@@ -1,12 +1,16 @@
 import { initTestEnv } from "@Tests/utils";
 import { ResourceService } from "./resource";
-import { vi, describe, it, expect, beforeEach } from "vitest";
+import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
 import type { Group } from "@Packages/message/server";
+import EventEmitter from "eventemitter3";
+import { MockMessage } from "@Packages/message/mock_message";
+import { Server } from "@Packages/message/server";
 import type { IMessageQueue } from "@Packages/message/message_queue";
 import { parseUrlSRI } from "./utils";
 import type { Script } from "@App/app/repo/scripts";
 import { SCRIPT_RUN_STATUS_COMPLETE, SCRIPT_STATUS_ENABLE, SCRIPT_TYPE_NORMAL } from "@App/app/repo/scripts";
 import { RESOURCE_CHUNK_BYTES, RESOURCE_LIST_PAGE_SIZE, type Resource } from "@App/app/repo/resource";
+import { ResourceClient } from "./client";
 
 initTestEnv();
 
@@ -106,6 +110,17 @@ describe("ResourceService - createResourceByUrlFetch", () => {
 
     expect(res.content).toBe(text);
     expect(res.type).toBe("resource");
+  });
+
+  it("加载 definition 时应解码声明文本为 editor 资源", async () => {
+    const declarations = "declare const café: string;";
+    mockFetch.mockResolvedValue(mockResponse(textBlob(declarations), 200, "application/typescript; charset=utf-8"));
+
+    const res = await service.createResourceByUrlFetch(parseUrlSRI("https://example.com/types.d.ts"), "definition");
+
+    expect(res.content).toBe(declarations);
+    expect(res.type).toBe("definition");
+    expect(res.contentType).toBe("application/typescript");
   });
 
   it("加载二进制资源时 content 应为空", async () => {
@@ -371,6 +386,18 @@ describe("ResourceService - getResourceByTypes", () => {
     service = new ResourceService(mockGroup, mockMQ);
   });
 
+  afterEach(async () => {
+    await Promise.all(
+      [
+        "https://example.com/types.d.ts",
+        "https://example.com/shared.d.ts",
+        "https://example.com/stale.d.ts",
+        "https://example.com/rpc-types.d.ts",
+        "https://example.com/rpc-failure.d.ts",
+      ].flatMap((url) => [service.resourceDAO.delete(url), service.definitionDAO.delete(url)])
+    );
+  });
+
   it("命名 @resource 的 file:/// path 应按 path 判断并立即更新", async () => {
     // @resource 两段式写法 "key file:///..."，mdValue 本身不以 file:/// 开头，
     // 必须按解析出的 path 判断，才能对本地文件走「每次读取都更新」而非命中缓存。
@@ -468,6 +495,227 @@ describe("ResourceService - getResourceByTypes", () => {
       loggerError.mockRestore();
     }
   });
+  it("returns linked definition libraries without including them in runtime resources", async () => {
+    const url = "https://example.com/types.d.ts";
+    const declarations = "declare const remoteType: string;";
+    mockFetch.mockResolvedValue(mockResponse(textBlob(declarations), 200, "text/typescript"));
+    const script = normalScript("definition-editor-script", { definition: [url] });
+
+    const libraries = await service.getScriptDefinitionLibraries(script.uuid, script.metadata.definition || []);
+    const runtimeResources = await service.getScriptResourceValueByType(script);
+
+    expect(libraries).toEqual([{ url, content: declarations }]);
+    expect(runtimeResources).not.toHaveProperty("definition");
+    expect(Object.values(runtimeResources.require)).toHaveLength(0);
+    expect((await service.definitionDAO.get(url))?.link).toEqual({ [script.uuid]: true });
+  });
+
+  it("loads transient preview definitions without reading or writing persisted resources", async () => {
+    const url = "https://example.com/preview-types.d.ts";
+    const get = vi.spyOn(service.definitionDAO, "get");
+    const save = vi.spyOn(service.definitionDAO, "save");
+    const update = vi.spyOn(service.definitionDAO, "update");
+    vi.spyOn(service, "createResourceByUrlFetch").mockResolvedValue({
+      ...resourceModel(url, "declare const preview: string;"),
+      type: "definition",
+    });
+
+    await expect(service.getScriptDefinitionLibraries(undefined, [url])).resolves.toEqual([
+      { url, content: "declare const preview: string;" },
+    ]);
+    await expect(service.getScriptDefinitionLibraries(undefined, [`${url}#sha256=abcdef12`])).rejects.toThrow(
+      "definition integrity check failed"
+    );
+    expect(get).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("deduplicates editor libraries by normalized URL", async () => {
+    const url = "https://example.com/shared.d.ts";
+    mockFetch.mockResolvedValue(mockResponse(textBlob("declare const shared: string;"), 200, "text/typescript"));
+
+    const script = normalScript("definition-dedup-script", {
+      definition: [url, `${url}#notes`, "https://EXAMPLE.com:443/shared.d.ts"],
+    });
+    const libraries = await service.getScriptDefinitionLibraries(script.uuid, script.metadata.definition || []);
+
+    expect(libraries).toHaveLength(1);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves links when scripts concurrently load the same definition", async () => {
+    const url = "https://example.com/concurrent-types.d.ts";
+    vi.spyOn(service, "createResourceByUrlFetch").mockImplementation(async () => ({
+      ...resourceModel(url, "declare const shared: string;"),
+      type: "definition",
+    }));
+
+    try {
+      await Promise.all([
+        service.getScriptDefinitionLibraries("definition-concurrent-a", [url]),
+        service.getScriptDefinitionLibraries("definition-concurrent-b", [url]),
+      ]);
+      expect((await service.definitionDAO.get(url))?.link).toMatchObject({
+        "definition-concurrent-a": true,
+        "definition-concurrent-b": true,
+      });
+    } finally {
+      await service.definitionDAO.delete(url);
+    }
+  });
+
+  it("rejects non-HTTP definition URLs before fetching", async () => {
+    await expect(
+      service.getScriptDefinitionLibraries("definition-scheme-script", ["file:///etc/types.d.ts"])
+    ).rejects.toThrow("unsupported definition URL protocol: file:");
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects a failed definition fetch instead of returning stale cached declarations", async () => {
+    const url = "https://example.com/stale.d.ts";
+    const previous = resourceModel(url, "declare const stale: string;", Date.now() - 86_400_001);
+    previous.type = "definition";
+    previous.link = { "definition-failure-script": true };
+    await service.definitionDAO.save(previous);
+    mockFetch.mockRejectedValue(new Error("network unavailable"));
+
+    await expect(service.getScriptDefinitionLibraries("definition-failure-script", [url])).rejects.toThrow(
+      "network unavailable"
+    );
+  });
+
+  it.each(["runtime-first", "definition-first"])(
+    "keeps runtime resources visible and executable when definitions share their URL (%s)",
+    async (order) => {
+      const url = `https://example.com/collision-${order}.js`;
+      const runtimeScript = normalScript(`runtime-${order}`, { require: [url], resource: [`data ${url}`] });
+      const definitionScript = normalScript(`editor-${order}`, { definition: [url] });
+      vi.spyOn(service, "createResourceByUrlFetch").mockImplementation(async (_request, type) => ({
+        ...resourceModel(url, "globalThis.shared = true;"),
+        type,
+        base64: `data:text/javascript;base64,${btoa("globalThis.shared = true;")}`,
+      }));
+
+      try {
+        if (order === "runtime-first") {
+          await service.updateResourceByTypes(runtimeScript, ["require"]);
+          await service.getScriptDefinitionLibraries(definitionScript.uuid, [url]);
+        } else {
+          await service.getScriptDefinitionLibraries(definitionScript.uuid, [url]);
+          await service.updateResourceByTypes(runtimeScript, ["require"]);
+        }
+        await service.definitionDAO.update(url, { updatetime: Date.now() - 86_400_001 });
+        await service.getScriptDefinitionLibraries(definitionScript.uuid, [url]);
+
+        const runtime = await service.getScriptResourceValueByType(runtimeScript);
+        expect(runtime.require[url].content).toBe("globalThis.shared = true;");
+        expect(runtime.resource.data.content).toBe("globalThis.shared = true;");
+        expect((await service.getScriptResourcePage(runtimeScript)).total).toBe(2);
+        const chunk = await service.getResourceChunk({ uuid: runtimeScript.uuid, url, offset: 0, length: 64 });
+        expect(atob(chunk.base64)).toBe("globalThis.shared = true;");
+      } finally {
+        await service.resourceDAO.delete(url);
+        await service.definitionDAO.delete(url);
+      }
+    }
+  );
+
+  it("refreshes expired definitions before checking an updated integrity hash", async () => {
+    const url = "https://example.com/changed-integrity.d.ts";
+    const oldResource = resourceModel(url, "old", Date.now() - 86_400_001);
+    oldResource.type = "definition";
+    oldResource.hash.sha256 = "oldhash";
+    await service.definitionDAO.save(oldResource);
+    const fresh = {
+      ...oldResource,
+      content: "declare const fresh: string;",
+      hash: { ...oldResource.hash, sha256: "abcdef12" },
+      updatetime: Date.now(),
+    };
+    vi.spyOn(service, "createResourceByUrlFetch").mockResolvedValue(fresh);
+
+    try {
+      await expect(service.getScriptDefinitionLibraries("definition-sri", [`${url}#sha256=abcdef12`])).resolves.toEqual(
+        [{ url, content: "declare const fresh: string;" }]
+      );
+    } finally {
+      await service.definitionDAO.delete(url);
+    }
+  });
+
+  it("rejects backup resources on a definition integrity failure", async () => {
+    const url = "https://example.com/backup-integrity.d.ts";
+    const cached = { ...resourceModel(url, "declare const safe: string;"), type: "definition" as const };
+    cached.hash.sha256 = "01234567";
+    await service.definitionDAO.save(cached);
+    const script = normalScript("definition-backup-sri", { definition: [`${url}#sha256=abcdef12`] });
+
+    try {
+      await expect(service.getResourceByTypes(script, ["definition"])).rejects.toThrow(
+        "definition integrity check failed"
+      );
+      expect((await service.definitionDAO.get(url))?.content).toBe("declare const safe: string;");
+    } finally {
+      await service.definitionDAO.delete(url);
+    }
+  });
+
+  it("rejects backup resources when a requested definition cannot be fetched", async () => {
+    const url = "https://example.com/unavailable-backup.d.ts";
+    const script = normalScript("definition-backup-failure", { definition: [url] });
+    vi.spyOn(service, "getScriptDefinitionLibraries").mockRejectedValue(new Error("network unavailable"));
+
+    await expect(service.getResourceByTypes(script, ["definition"])).rejects.toThrow("network unavailable");
+  });
+
+  it("rejects backup resources if a loaded definition cannot be read from storage", async () => {
+    const url = "https://example.com/missing-backup.d.ts";
+    const script = normalScript("definition-backup-missing", { definition: [url] });
+    vi.spyOn(service, "getScriptDefinitionLibraries").mockResolvedValue([{ url, content: "declare const a: number;" }]);
+    vi.spyOn(service.definitionDAO, "get").mockResolvedValue(undefined);
+
+    await expect(service.getResourceByTypes(script, ["definition"])).rejects.toThrow(url);
+  });
+
+  it("serves definition libraries through the editor-only resource RPC", async () => {
+    const url = "https://example.com/rpc-types.d.ts";
+    mockFetch.mockResolvedValue(mockResponse(textBlob("declare const rpcType: string;"), 200, "text/typescript"));
+    const message = new MockMessage(new EventEmitter<string, any>());
+    const server = new Server("serviceWorker", message);
+    const mq = { subscribe: vi.fn() } as unknown as IMessageQueue;
+    new ResourceService(server.group("resource"), mq).init();
+    const client = new ResourceClient(message);
+
+    await expect(client.getScriptDefinitionLibraries("definition-rpc-script", [url])).resolves.toEqual([
+      { url, content: "declare const rpcType: string;" },
+    ]);
+
+    mockFetch.mockRejectedValue(new Error("network unavailable"));
+    await expect(
+      client.getScriptDefinitionLibraries("definition-rpc-failure", ["https://example.com/rpc-failure.d.ts"])
+    ).rejects.toThrow("network unavailable");
+  });
+
+  it("uses transient loading when the editor RPC omits a script UUID", async () => {
+    const url = "https://example.com/preview-rpc.d.ts";
+    const message = new MockMessage(new EventEmitter<string, any>());
+    const server = new Server("serviceWorker", message);
+    const worker = new ResourceService(server.group("resource"), { subscribe: vi.fn() } as unknown as IMessageQueue);
+    const save = vi.spyOn(worker.definitionDAO, "save");
+    const get = vi.spyOn(worker.definitionDAO, "get");
+    vi.spyOn(worker, "createResourceByUrlFetch").mockResolvedValue({
+      ...resourceModel(url, "declare const preview: string;"),
+      type: "definition",
+    });
+    worker.init();
+
+    await expect(new ResourceClient(message).getScriptDefinitionLibraries(undefined, [url])).resolves.toEqual([
+      { url, content: "declare const preview: string;" },
+    ]);
+    expect(get).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+  });
 });
 
 // 生产环境的 base64 是 blobToBase64 产出的 data URI，resourceModel 的 btoa(content) 不是这种形式
@@ -527,6 +775,18 @@ describe("ResourceService - resource list and chunks", () => {
 
     expect(chunk).toMatchObject({ url: resource.url, offset: 1, length: 4, total: 9 });
     expect([...Uint8Array.from(atob(chunk.base64), (char) => char.charCodeAt(0))]).toEqual([0xbd, 0xa0, 0xe5, 0xa5]);
+  });
+
+  it("does not expose editor definition content through resource preview chunks", async () => {
+    const definition = {
+      ...resourceModel("https://example.com/private-types.d.ts", "declare const privateType: string;"),
+      type: "definition" as const,
+    };
+    vi.spyOn(service.resourceDAO, "get").mockResolvedValue(definition);
+
+    await expect(
+      service.getResourceChunk({ uuid: "old-script", url: definition.url, offset: 0, length: 64 })
+    ).rejects.toThrow("resource not found");
   });
 
   it("measures data-URI byteSize without decoding the full resource", async () => {
@@ -635,6 +895,45 @@ describe("ResourceService - updateResourceByTypes", () => {
     service = new ResourceService({} as Group, {} as IMessageQueue);
   });
 
+  it("downloads definition metadata as a linked editor-only resource", async () => {
+    const url = "https://example.com/install-types.d.ts";
+    mockFetch.mockResolvedValue(mockResponse(textBlob("declare const installedType: string;"), 200, "text/typescript"));
+    const script = normalScript("definition-install-script", { definition: [url] });
+
+    try {
+      await service.updateResourceByTypes(script, ["definition"]);
+
+      const stored = await service.definitionDAO.get(url);
+      expect(stored).toMatchObject({
+        type: "definition",
+        content: "declare const installedType: string;",
+        link: { [script.uuid]: true },
+      });
+    } finally {
+      await service.definitionDAO.delete(url);
+    }
+  });
+
+  it("logs definition download failures without blocking installation", async () => {
+    const url = "https://example.com/install-failure.d.ts";
+    const script = normalScript("definition-install-failure", { definition: [url] });
+    vi.spyOn(service, "getScriptDefinitionLibraries").mockRejectedValue(new Error("network unavailable"));
+    const logError = vi.spyOn(service.logger, "error").mockImplementation(() => {});
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      await expect(service.updateResourceByTypes(script, ["definition"])).resolves.toBeDefined();
+      expect(logError).toHaveBeenCalledWith(
+        "fetch definition resource error",
+        { uuid: script.uuid, url },
+        { error: "network unavailable" }
+      );
+    } finally {
+      logError.mockRestore();
+      consoleError.mockRestore();
+    }
+  });
+
   it.each([" https://example.com/payload", "data", "data https://example.com/data.txt extra"])(
     "非法 @resource 声明 %j 不应触发安装下载",
     async (metadataValue) => {
@@ -721,6 +1020,36 @@ describe("ResourceService - importResource", () => {
     expect(saved!.contentType).toBe("application/javascript");
     expect(saved!.content).toBe("console.log(3)");
     expect(saved!.link).toEqual({ other: true, u3: true });
+  });
+
+  it("restores a definition placeholder without changing a runtime resource at the same URL", async () => {
+    const url = "https://x/shared-import.d.ts";
+    const runtime = { ...resourceModel(url, "runtime content"), link: { runtime: true } };
+    const placeholder = {
+      ...resourceModel(url, ""),
+      type: "definition" as const,
+      contentType: "",
+      link: { other: true },
+    };
+    await service.resourceDAO.save(runtime);
+    await service.definitionDAO.save(placeholder);
+
+    await service.importResource(
+      "editor",
+      {
+        meta: { name: "shared-import.d.ts", url, ts: 0, mimetype: "text/typescript" },
+        source: "declare const restored: string;",
+        base64: "",
+      },
+      "definition"
+    );
+
+    expect(await service.definitionDAO.get(url)).toMatchObject({
+      content: "declare const restored: string;",
+      contentType: "text/typescript",
+      link: { other: true, editor: true },
+    });
+    expect(await service.resourceDAO.get(url)).toEqual(runtime);
   });
 
   it("导入不覆盖已成功下载的资源内容", async () => {

@@ -80,13 +80,15 @@ function main() {
   const messageQueue = new MessageQueue();
   const hasOffscreenDocument = typeof chrome.offscreen?.createDocument === "function";
   if (hasOffscreenDocument) {
-    const offscreen = new ServiceWorkerMessageSend();
+    // 监听器必须同步注册，只有发往 offscreen 的消息需要等文档就绪。
+    const offscreenReady = setupOffscreenDocument();
+    const offscreen = new ServiceWorkerMessageSend(offscreenReady);
     // 同时接收ExtensionMessage(chrome.runtime)和ServiceWorkerMessageSend(postMessage)的消息
     const server = new Server("serviceWorker", [message, swMessage]);
     registerMigrationApi(server);
     const manager = new ServiceWorkerManager(server, messageQueue, offscreen);
     manager.initManager();
-    void setupOffscreenDocument()
+    void offscreenReady
       .then(() => messageQueue.emit("offscreenDocumentReady", {}))
       .catch((error) => console.error("Failed to setup offscreen document:", error));
   }

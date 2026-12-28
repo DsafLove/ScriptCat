@@ -7,9 +7,11 @@ import {
   type Resource,
   type ResourceChunk,
   type ResourceChunkRequest,
+  type ResourceDefinitionLibrary,
   type ResourceHash,
   type ResourceListPage,
   type ResourceType,
+  type RuntimeResourceType,
 } from "@App/app/repo/resource";
 import { ResourceDAO } from "@App/app/repo/resource";
 import type { Script, ScriptResource, ScriptResourceByType } from "@App/app/repo/scripts";
@@ -65,6 +67,7 @@ const concurrentFetchSlots = new Semaphore(MAX_ACTIVE_FETCHES);
 export class ResourceService {
   logger: Logger;
   resourceDAO: ResourceDAO = new ResourceDAO();
+  definitionDAO: ResourceDAO = new ResourceDAO("definition_resource");
 
   constructor(
     private group: Group,
@@ -72,12 +75,13 @@ export class ResourceService {
   ) {
     this.logger = LoggerCore.logger().with({ service: "resource" });
     this.resourceDAO.enableCache();
+    this.definitionDAO.enableCache();
   }
 
   public async getResource(
     uuid: string,
     url: string,
-    type: ResourceType,
+    type: RuntimeResourceType,
     forceUpdate = false
   ): Promise<Resource | undefined> {
     const u = parseUrlSRI(url);
@@ -149,12 +153,114 @@ export class ResourceService {
     } as ScriptResourceByType;
   }
 
+  public async getScriptDefinitionLibraries(
+    uuid: string | undefined,
+    definitionUrls: string[]
+  ): Promise<ResourceDefinitionLibrary[]> {
+    if (uuid !== undefined && !uuid.trim()) {
+      throw new Error("script UUID must not be empty");
+    }
+    const libraries = new Map<string, Resource>();
+    for (const definitionUrl of definitionUrls) {
+      if (typeof definitionUrl !== "string" || !definitionUrl.trim()) {
+        throw new Error("definition URL must not be empty");
+      }
+
+      const request = parseUrlSRI(definitionUrl);
+      if (!request.url) {
+        throw new Error("definition URL must not be empty");
+      }
+      const parsedUrl = new URL(request.url);
+      if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+        throw new Error(`unsupported definition URL protocol: ${parsedUrl.protocol}`);
+      }
+      request.url = parsedUrl.href;
+      if (!libraries.has(request.url)) {
+        if (uuid === undefined) {
+          const resource = await this.createResourceByUrlFetch(request, "definition");
+          if (!this.matchesResourceIntegrity(resource, request)) {
+            throw new Error(`definition integrity check failed: ${request.originalUrl}`);
+          }
+          libraries.set(request.url, resource);
+        } else {
+          libraries.set(request.url, await this.getDefinitionResource(uuid, request));
+        }
+      } else {
+        const resource = libraries.get(request.url);
+        if (resource && !this.matchesResourceIntegrity(resource, request)) {
+          throw new Error(`definition integrity check failed: ${request.originalUrl}`);
+        }
+      }
+    }
+    return [...libraries].map(([url, resource]) => ({ url, content: resource.content }));
+  }
+
+  private async getDefinitionResource(uuid: string, request: TUrlSRIInfo): Promise<Resource> {
+    const cached = await stackAsyncTask("resource_lock", async () => {
+      const oldResource = await this.definitionDAO.get(request.url);
+      if (
+        oldResource?.contentType &&
+        oldResource.updatetime &&
+        oldResource.updatetime > Date.now() - RESOURCE_CACHE_TTL_MS
+      ) {
+        if (!this.matchesResourceIntegrity(oldResource, request)) {
+          throw new Error(`definition integrity check failed: ${request.originalUrl}`);
+        }
+        if (!oldResource.link[uuid]) {
+          const updated = await this.definitionDAO.update(request.url, {
+            link: { ...oldResource.link, [uuid]: true },
+          });
+          if (updated) return updated;
+        }
+        return oldResource;
+      }
+      return undefined;
+    });
+    if (cached) return cached;
+
+    const fresh = await this.createResourceByUrlFetch(request, "definition");
+    if (!this.matchesResourceIntegrity(fresh, request)) {
+      throw new Error(`definition integrity check failed: ${request.originalUrl}`);
+    }
+    return stackAsyncTask("resource_lock", async () => {
+      const oldResource = await this.definitionDAO.get(request.url);
+      const resource = {
+        ...fresh,
+        link: { ...oldResource?.link, [uuid]: true },
+      };
+      await this.definitionDAO.save(resource);
+      return resource;
+    });
+  }
+
+  private matchesResourceIntegrity(resource: Resource, request: TUrlSRIInfo): boolean {
+    if (!request.hash) return true;
+    return Object.entries(request.hash).every(([key, expected]) => {
+      if (isBase64(expected)) {
+        return resource.hash.integrity?.[key as keyof NonNullable<ResourceHash["integrity"]>] === expected;
+      }
+      const actual = resource.hash[key as keyof ResourceHash];
+      return typeof actual === "string" && actual.toLowerCase() === expected.toLowerCase();
+    });
+  }
+
   public getResourceByTypes(script: Script, types: ResourceType[]): Promise<Record<string, Resource>[]> {
     const promises = types.map(async (type) => {
       const ret: Record<string, Resource> = {};
       const metadataEntries = script.metadata[type];
       const uuid = script.uuid;
       if (metadataEntries) {
+        if (type === "definition") {
+          await Promise.all(
+            metadataEntries.map(async (mdValue) => {
+              const [library] = await this.getScriptDefinitionLibraries(uuid, [mdValue]);
+              const resource = await this.definitionDAO.get(library.url);
+              if (!resource) throw new Error(`definition resource not found: ${library.url}`);
+              ret[mdValue] = resource;
+            })
+          );
+          return ret;
+        }
         await Promise.allSettled(
           metadataEntries.map(async (mdValue) => {
             /** 资源键名 */
@@ -209,6 +315,14 @@ export class ResourceService {
     const metadata = script.metadata;
     const promises = types.map((type) => {
       const promises = metadata[type]?.map(async (value) => {
+        if (type === "definition") {
+          try {
+            await this.getScriptDefinitionLibraries(uuid, [value]);
+          } catch (error) {
+            this.logger.error("fetch definition resource error", { uuid, url: value }, Logger.E(error));
+          }
+          return;
+        }
         let url = "";
         if (type === "resource") {
           url = parseResourceDeclaration(value)?.url || "";
@@ -231,7 +345,9 @@ export class ResourceService {
               // 否则多个脚本复用同一 URL 时，删除其中一个脚本会把仍被其它脚本使用的资源一并删除。
               // 只更新 link 字段：oldResources 可能因 SRI 校验失败被改写过 content，不能整份写回。
               if (!oldResources.link[uuid]) {
-                await this.resourceDAO.update(u.url, { link: { ...oldResources.link, [uuid]: true } });
+                await this.resourceDAO.update(u.url, {
+                  link: { ...oldResources.link, [uuid]: true },
+                });
               }
               return;
             }
@@ -245,7 +361,7 @@ export class ResourceService {
     return Promise.all(promises);
   }
 
-  async updateResource(uuid: string, u: TUrlSRIInfo, type: ResourceType, oldResources: Resource | undefined) {
+  async updateResource(uuid: string, u: TUrlSRIInfo, type: RuntimeResourceType, oldResources: Resource | undefined) {
     let result: Resource;
     let resource: Resource | undefined;
     try {
@@ -421,11 +537,13 @@ export class ResourceService {
       updatetime: now,
     };
     if (isText(uint8Array)) {
-      if (type === "require" || type === "require-css") {
-        resource.content = await readRawContent(data, contentType); // @require和@require-css 是会转换成代码运行的，可以进行解码
+      if (type === "require" || type === "require-css" || type === "definition") {
+        resource.content = await readRawContent(data, contentType);
       } else {
         resource.content = await data.text(); // @resource 应该要保留原汁原味
       }
+    } else if (type === "definition") {
+      throw new Error(`definition resource is not text: ${url}`);
     }
     resource.base64 = base64 || "";
     return resource;
@@ -447,8 +565,9 @@ export class ResourceService {
     }
     const now = Date.now();
     const ts = data.meta.ts || 0;
-    const existing = await this.resourceDAO.get(data.meta.url);
-    // 下载失败时会存一条 contentType 为空的占位记录(见 updateResource)，它不是有效资源，必须用备份内容替换(#1150)
+    const dao = type === "definition" ? this.definitionDAO : this.resourceDAO;
+    const existing = await dao.get(data.meta.url);
+    // 下载失败的空占位记录不是有效资源，须用备份内容替换并保留关联。
     let res = existing?.contentType ? existing : undefined;
     if (!res) {
       // 新增资源(或替换下载失败的空记录，保留其已有的脚本关联)
@@ -470,7 +589,7 @@ export class ResourceService {
     }
     res.link[uuid] = true;
     // 用 save(=_save，无则创建) 而非 update(键不存在时返回 false 不落库)——否则备份中的新资源永不入库(#1150)
-    return await this.resourceDAO.save(res);
+    return await dao.save(res);
   }
 
   async getScriptResourcePage(script: Script, offset = 0, limit = RESOURCE_LIST_PAGE_SIZE): Promise<ResourceListPage> {
@@ -482,7 +601,10 @@ export class ResourceService {
     }
 
     const resources = await this.getScriptResourceValue(script);
-    const entries = Object.entries(resources);
+    const entries = Object.entries(resources).filter(
+      (entry): entry is [string, Resource & { type: Exclude<ResourceType, "definition"> }] =>
+        entry[1].type !== "definition"
+    );
     const items = entries.slice(offset, offset + limit).map(([key, resource]) => ({
       key,
       url: resource.url,
@@ -504,7 +626,7 @@ export class ResourceService {
     }
 
     const resource = await this.resourceDAO.get(url);
-    if (!resource || !resource.link[uuid]) {
+    if (!resource || !resource.link[uuid] || resource.type === "definition") {
       throw new Error("resource not found");
     }
 
@@ -548,8 +670,16 @@ export class ResourceService {
     return this.getScriptResourcePage(params.script, params.offset, params.limit);
   }
 
+  requestGetScriptDefinitionLibraries(params: {
+    uuid?: string;
+    definitions: string[];
+  }): Promise<ResourceDefinitionLibrary[]> {
+    return this.getScriptDefinitionLibraries(params.uuid, params.definitions);
+  }
+
   init() {
     this.group.on("getScriptResources", this.requestGetScriptResources.bind(this));
+    this.group.on("getScriptDefinitionLibraries", this.requestGetScriptDefinitionLibraries.bind(this));
     this.group.on("getResourceChunk", this.getResourceChunk.bind(this));
     this.group.on("deleteResource", this.deleteResource.bind(this));
 
@@ -558,22 +688,17 @@ export class ResourceService {
       // 使用事务当锁，避免并发删除导致数据不一致
       stackAsyncTask<boolean>("resource_lock", async () => {
         for (const { uuid } of data) {
-          const resources = await this.resourceDAO.find((key, value) => {
-            return value.link[uuid];
-          });
-          for (const res of resources) {
-            // 删除link
-            delete res.link[uuid];
+          for (const dao of [this.resourceDAO, this.definitionDAO]) {
+            const resources = await dao.find((key, value) => value.link[uuid]);
+            for (const res of resources) {
+              delete res.link[uuid];
+            }
+            await Promise.all(
+              resources.map((res) =>
+                Object.keys(res.link).length > 0 ? dao.update(res.url, res) : dao.delete(res.url)
+              )
+            );
           }
-          await Promise.all(
-            resources.map((res) => {
-              if (Object.keys(res.link).length > 0) {
-                return this.resourceDAO.update(res.url, res);
-              }
-              // 如果没有关联脚本了,删除资源
-              return this.resourceDAO.delete(res.url);
-            })
-          );
         }
         return true;
       });
